@@ -5,6 +5,16 @@ plugins {
 }
 
 def nativeLibs = layout.buildDirectory.dir('generated/jniLibs')
+def versionConfig = rootProject.file('../tauri-app/src-tauri/tauri.conf.json')
+def appVersion = new groovy.json.JsonSlurper().parse(versionConfig, 'UTF-8').version
+if (!(appVersion ==~ /(?:0|[1-9]\d*)\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})/)) {
+    throw new GradleException("Unsupported Android release version: ${appVersion}")
+}
+def (major, minor, patch) = appVersion.tokenize('.').collect { it.toBigInteger() }
+def androidCode = major * 1_000_000 + minor * 1_000 + patch
+if (androidCode < 1 || androidCode > 2_100_000_000) {
+    throw new GradleException("Android versionCode is out of range: ${androidCode}")
+}
 android {
     namespace 'org.lanmesh.android'
     compileSdk 35
@@ -14,8 +24,8 @@ android {
         applicationId 'org.lanmesh.android'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode androidCode.intValue()
+        versionName appVersion
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }

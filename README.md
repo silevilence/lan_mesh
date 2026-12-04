@@ -37,6 +37,8 @@ cargo tauri dev
 
 ## Android 客户端
 
+在 [Releases](https://github.com/silevilence/lan_mesh/releases/latest) 下载 `LAN.Mesh_<版本>_android.apk`，在手机上打开即可安装。同一个 APK 支持 ARM64 手机和 x86_64 模拟器；后续正式版可直接覆盖升级。曾经安装自行构建的调试版时，Android 可能提示签名冲突，请先另存需要的文件，再卸载调试版并安装正式版。
+
 支持 Android 8.0（API 26）及以上的 ARM64 和 x86_64 设备。构建使用 JDK 17、Android SDK Platform 35、Build Tools 35.0.0、NDK 27.2.12479018，以及 Rust 的 `aarch64-linux-android` 和 `x86_64-linux-android` 目标。将 `JAVA_HOME` 和 `ANDROID_HOME` 指向已有安装。Gradle wrapper 会为两种架构编译并打包 JNI 库。
 
 ```powershell

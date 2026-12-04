@@ -103,6 +103,55 @@ jobs:
         if: steps.validate.outputs.run_release == 'true'
         run: cargo test -p core
 
+      - name: Set up Java for Android
+        if: steps.validate.outputs.run_release == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Build Android release APK
+        if: steps.validate.outputs.run_release == 'true'
+        shell: pwsh
+        run: |
+          $installed = rustup target list --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($target in 'aarch64-linux-android', 'x86_64-linux-android') {
+            if ($installed -notcontains $target) {
+              rustup target add $target
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+          }
+          $missing = foreach ($package in 'platforms;android-35', 'build-tools;35.0.0', 'ndk;27.2.12479018') {
+            if (!(Test-Path (Join-Path $env:ANDROID_HOME ($package.Replace(';', '/') + '/source.properties')))) { $package }
+          }
+          if ($missing) {
+            & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" @missing
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          .\android-app\gradlew.bat -p android-app :app:testDebugUnitTest :app:assembleRelease
+          exit $LASTEXITCODE
+
+      - name: Sign and verify Android APK
+        id: apk
+        if: steps.validate.outputs.run_release == 'true'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.validate.outputs.version }}
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+        run: |
+          if (!$env:ANDROID_RELEASE_KEYSTORE_BASE64) { throw 'Missing Android signing keystore.' }
+          $key = [IO.Path]::GetTempFileName()
+          try {
+            [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:ANDROID_RELEASE_KEYSTORE_BASE64))
+            & ./android-app/scripts/sign-release.ps1 -Version $env:RELEASE_VERSION -KeystorePath $key -OutputDirectory $env:RUNNER_TEMP
+            "path=$env:RUNNER_TEMP/LAN.Mesh_${env:RELEASE_VERSION}_android.apk" >> $env:GITHUB_OUTPUT
+          } finally {
+            Remove-Item -LiteralPath $key -ErrorAction Stop
+          }
+
       - name: Validate updater signing secrets
         if: steps.validate.outputs.run_release == 'true'
         env:
@@ -174,7 +223,7 @@ jobs:
           "signature_path=$signaturePath" >> $env:GITHUB_OUTPUT
           "latest_json_path=$latestJsonPath" >> $env:GITHUB_OUTPUT
 
-      - name: Create GitHub Release
+      - name: Prepare GitHub Release draft
         if: steps.validate.outputs.run_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -182,16 +231,13 @@ jobs:
           RELEASE_NOTES: ${{ steps.notes.outputs.notes_path }}
         shell: pwsh
         run: |
-          $args = @(
-            "release", "create", $env:RELEASE_TAG,
-            "--verify-tag",
-            "--title", $env:RELEASE_TAG,
-            "--notes-file", $env:RELEASE_NOTES
-          )
-          if (($env:RELEASE_DRAFT).ToLowerInvariant() -eq "true") {
-            $args += "--draft"
+          $draft = gh release view $env:RELEASE_TAG --json isDraft --jq '.isDraft' 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ($draft -ne 'true') { throw "Release $env:RELEASE_TAG is already public." }
+          } else {
+            gh release create $env:RELEASE_TAG --verify-tag --title $env:RELEASE_TAG --notes-file $env:RELEASE_NOTES --draft
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          gh @args
 
       - name: Upload release assets
         if: steps.validate.outputs.run_release == 'true'
@@ -203,6 +249,7 @@ jobs:
           SIGNATURE_PATH: ${{ steps.asset.outputs.signature_path }}
           SIGNATURE_NAME: ${{ steps.asset.outputs.signature_name }}
           LATEST_JSON_PATH: ${{ steps.asset.outputs.latest_json_path }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
         shell: pwsh
         run: |
           for ($attempt = 1; $attempt -le 3; $attempt++) {
@@ -210,6 +257,7 @@ jobs:
               "$env:ASSET_PATH#$env:ASSET_NAME" `
               "$env:SIGNATURE_PATH#$env:SIGNATURE_NAME" `
               "$env:LATEST_JSON_PATH#latest.json" `
+              "$env:APK_PATH" `
               --clobber
             if ($LASTEXITCODE -eq 0) {
               exit 0
@@ -217,3 +265,10 @@ jobs:
             Start-Sleep -Seconds 5
           }
           exit 1
+
+      - name: Publish release with both installers
+        if: steps.validate.outputs.run_release == 'true' && env.RELEASE_DRAFT != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+        run: gh release edit $env:RELEASE_TAG --draft=false

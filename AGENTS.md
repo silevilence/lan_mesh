@@ -224,7 +224,8 @@ cargo test -p core-ffi
 ## 发布流程
 
 - 发布版本号只维护两处,必须保持一致:`tauri-app/src-tauri/Cargo.toml` 的 `[package] version` 与 `tauri-app/src-tauri/tauri.conf.json` 的 `version`。
-- 打 `v*`/`V*` 格式的 tag 会触发 `.github/workflows/release.yml`:校验 tag 与上述两处版本号一致、从 `CHANGELOG.md` 提取对应 `## V<version>` 条目作为发布说明,然后构建 NSIS 安装包并发布 GitHub Release(签名私钥来自 Actions Secrets)。
+- 打 `v*`/`V*` 标签会触发 `.github/workflows/release.yml`。CI 校验版本并提取更新说明，在同一份 Release 草稿上传 Windows 安装包、更新签名、更新清单与 Android APK，上传全部成功后公开。
+- Android 的 `versionName` 读取 Tauri 配置，`versionCode` 按 `major × 1,000,000 + minor × 1,000 + patch` 递增。正式 APK 包含 arm64-v8a 和 x86_64。使用仓库 Actions Secrets `ANDROID_RELEASE_KEYSTORE_BASE64`（PKCS12，别名 `lan-mesh`）与 `ANDROID_RELEASE_STORE_PASSWORD` 签名，发布脚本校验既有证书指纹，以便用户覆盖升级。
 
 ## 提交前检查清单
 
