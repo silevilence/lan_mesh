@@ -17,6 +17,7 @@ import {
 const tauri = window.__TAURI__;
 const invoke = tauri?.core?.invoke ?? tauri?.invoke;
 const listen = tauri?.event?.listen;
+const reconnectNotice = "连接暂时中断，草稿已保留，正在后台重连…";
 
 document.querySelectorAll("form,input").forEach((node) => {
   node.autocomplete = "off";
@@ -213,6 +214,13 @@ function clearSession() {
   renderAll();
 }
 
+function updateSessionStatus(status) {
+  state.session.status = status;
+  if (status === "connected" && $("status").textContent === reconnectNotice) {
+    setStatus("");
+  }
+}
+
 let groupListVersion = 0;
 async function loadSavedGroups() {
   const version = ++groupListVersion;
@@ -227,7 +235,7 @@ async function loadSavedGroups() {
     }
     state.savedGroups = groups;
     const active = groups.find((g) => g.group_id === state.session?.group_id);
-    if (active) state.session.status = active.status;
+    if (active) updateSessionStatus(active.status);
     renderSessionList();
     if (active) renderConversation();
   } catch (err) {
@@ -908,13 +916,13 @@ if (listen) {
       }
       if (name === "mesh://neighbor-offline") {
         if (state.session?.role === "leaf") {
-          state.session.status = "unreachable";
+          updateSessionStatus("unreachable");
           renderConversation();
-          setStatus("连接暂时中断，草稿已保留，正在后台重连…");
+          setStatus(reconnectNotice);
         }
       }
       if (name === "mesh://neighbor-online" && state.session?.role === "leaf") {
-        state.session.status = "connected";
+        updateSessionStatus("connected");
         renderConversation();
       }
       if (name === "mesh://member-changed" || name.includes("neighbor")) refreshMembers();

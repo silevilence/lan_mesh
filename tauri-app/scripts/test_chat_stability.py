@@ -118,7 +118,23 @@ def exercise_recovery(page):
     page.evaluate("() => {saved[1].status='unreachable'; emit('neighbor-offline',{group_id:'b',neighbor_id:'hop'}); emit('groups-changed',{});}")
     expect(page.locator("#send-text button[type=submit]")).to_be_disabled()
     expect(page.locator("#peer-subtitle")).to_contain_text("重连后可发送")
-    page.evaluate("() => {saved[1].status='connected'; emit('neighbor-online',{group_id:'b',neighbor_id:'new'}); emit('groups-changed',{});}")
+    status = page.locator("#status")
+    expect(status).to_contain_text("连接暂时中断")
+    page.evaluate("emit('neighbor-online',{group_id:'g'})")
+    expect(status).to_contain_text("连接暂时中断")
+    page.evaluate("() => {saved[1].status='connected'; emit('neighbor-online',{group_id:'b',neighbor_id:'new'});}")
+    expect(status).to_have_text("")
+    expect(status).to_have_attribute("title", "")
+    page.evaluate("emit('neighbor-offline',{group_id:'b'})")
+    expect(status).to_contain_text("连接暂时中断")
+    page.evaluate("emit('groups-changed',{})")
+    expect(status).to_have_text("")
+    page.evaluate("""() => {
+      emit('neighbor-offline',{group_id:'b'});
+      emit('desktop-error',{operation:'文件保存失败',error:'test'});
+      emit('neighbor-online',{group_id:'b'});
+    }""")
+    expect(status).to_have_text("文件保存失败")
     expect(page.locator("#send-text button[type=submit]")).to_be_enabled()
     expect(page.locator("#message-input")).to_have_value("断线草稿")
     page.evaluate("""() => {
