@@ -21,7 +21,7 @@ export function displayName(deviceId, { sessionDeviceId, settingsNickname, nickn
   return nickname ? `${nickname}(${short(deviceId)})` : short(deviceId);
 }
 
-export function visibleMembers(members) {
+export function visibleMembers(members, conversations = new Map(), unread = new Set()) {
   const onlineNicknames = new Set(
     members
       .filter((member) => member.online)
@@ -30,7 +30,8 @@ export function visibleMembers(members) {
   );
   return members.filter((member) => {
     const nickname = cleanNickname(member.nickname);
-    return member.online || !nickname || !onlineNicknames.has(nickname);
+    return conversations.has(member.device_id) || unread.has(member.device_id) ||
+      member.online || !nickname || !onlineNicknames.has(nickname);
   });
 }
 
@@ -41,10 +42,18 @@ export function syncMemberNicknames(nicknames, members) {
   }
 }
 
-export function routeLabel(member, routes) {
+export function routeLabel(member, routes, neighbors = []) {
   if (!member.online) return "离线";
-  if (!routes.some((item) => item.target_device_id === member.device_id)) return "尚未确认能否联系";
-  return "可以联系";
+  if (neighbors.some((n) => n.device_id === member.device_id)) return "直接连接";
+  const route = routes.find((r) => r.target_device_id === member.device_id);
+  const next = route && neighbors.find((n) => n.neighbor_id === route.next_hop);
+  return next?.device_id ? "经中继连接" : "路径待确认";
+}
+
+export function groupExitLabel(group) {
+  if (group.role === "relay" && group.status !== "unreachable") return "停止本机中继";
+  if (group.role === "leaf" && group.status !== "unreachable") return "退出群组";
+  return "从本机移除群组";
 }
 
 export function conversationPresentation(session, selected, nameOf) {
@@ -52,7 +61,7 @@ export function conversationPresentation(session, selected, nameOf) {
   return {
     title: isGroup ? session.group_name || "群聊" : `单聊 ${nameOf(selected.id)}`,
     leaveLabel: isGroup
-      ? session.role === "relay" ? "停止本机群组" : "退出群组"
+      ? groupExitLabel(session)
       : "返回群聊",
     leaveAction: isGroup ? "close-session" : "open-group",
   };

@@ -1,5 +1,5 @@
 import { $, emptyItem } from "./dom.mjs";
-import { visibleMembers } from "./ui-model.mjs";
+import { groupExitLabel, visibleMembers } from "./ui-model.mjs";
 
 // Existing rows keep their positions. A newly discovered device or transfer is
 // appended, even if its name or ID sorts before the item under the pointer.
@@ -64,7 +64,7 @@ function contactRow(withOptions) {
 }
 
 export function createSidebar({ state, displayName, routeLabel, openGroup, openDirect, activateSavedGroup,
-  retrySavedGroup, deleteSavedGroup, openJoinDialog, closeCurrentSession, showIssue, reportError,
+  retrySavedGroup, deleteSavedGroup, openJoinDialog, reviewGroup, showIssue, reportError,
   saveReceivedFile, retryTransfer, formatBytes, transferredBytes, transferSpeed, markConversationRead }) {
   const groups = listView($("session-list"));
   const members = listView($("member-list"));
@@ -98,22 +98,28 @@ export function createSidebar({ state, displayName, routeLabel, openGroup, openD
     if (!group) return;
     managed = group;
     $("managed-group").textContent = group.group_name || "群组";
-    const current = state.session?.group_id === group.group_id;
-    $("leave-button").textContent = current ? (group.role === "relay" ? "停止本机群组" : "退出群组") : "从本机移除群组";
+    $("leave-button").textContent = groupExitLabel(group);
+    $("review-group").hidden = !state.conversations.has(group.group_id);
     $("group-error").hidden = !group.last_error;
     $("group-options").showModal();
   }
   $("chat-options").onclick = () => manage(state.savedGroups.find((g) => g.group_id === state.session?.group_id) || state.session);
-  $("group-error").onclick = () => showIssue("连接群组失败 · " + managed.group_name, managed.last_error);
+  $("group-error").onclick = () => showIssue("连接群组失败 · " + managed.group_name, managed.last_error, "group:" + managed.group_id, managed.last_error_at_ms);
   $("close-options").onclick = () => $("group-options").close();
+  $("review-group").onclick = () => {
+    $("group-options").close();
+    void reviewGroup(managed);
+  };
   $("leave-button").onclick = async () => {
     const group = managed;
-    $("group-options").close();
+    const leave = $("leave-button");
+    leave.disabled = true;
     try {
-      if (group.group_id === state.session?.group_id) await closeCurrentSession();
-      else await deleteSavedGroup(group);
+      if (await deleteSavedGroup(group) && managed === group && $("group-options").open) $("group-options").close();
     } catch (err) {
       reportError("移除群组失败", err);
+    } finally {
+      leave.disabled = false;
     }
   };
 
@@ -161,7 +167,7 @@ export function createSidebar({ state, displayName, routeLabel, openGroup, openD
       const detail = self ? "本机" : (member.previous ? "单聊记录" : member.online ? "在线 · " + routeLabel(member) : "离线");
       row.label(name, unread ? "未读单聊 · " + detail : detail, state.selected?.id === member.device_id, "person");
       row.open.disabled = self;
-      row.open.setAttribute("aria-label", self ? name + "，本机" : "与 " + name + " 单聊，" + detail);
+      row.open.setAttribute("aria-label", self ? name + "，本机" : "与 " + name + " 单聊，" + (unread ? "未读单聊，" : "") + detail);
       row.open.onclick = () => openDirect(member.device_id);
     };
     return row;
@@ -173,7 +179,7 @@ export function createSidebar({ state, displayName, routeLabel, openGroup, openD
     const known = new Set(state.members.map((member) => member.device_id));
     const previous = [...state.directMessages.keys()].filter((peer) => !known.has(peer))
       .map((device_id) => ({ device_id, previous: true }));
-    members([...visibleMembers(state.members), ...previous], (m) => state.session.group_id + m.device_id, memberRow, state.session ? "暂无群成员。" : "打开群组后可查看成员。");
+    members([...visibleMembers(state.members, state.directMessages, state.unread || new Set()), ...previous], (m) => state.session.group_id + m.device_id, memberRow, state.session ? "暂无群成员。" : "打开群组后可查看成员。");
   }
 
   function transferRow() {
@@ -194,22 +200,34 @@ export function createSidebar({ state, displayName, routeLabel, openGroup, openD
       const failed = item.status === "failed";
       title.textContent = (incoming ? "接收 " : "发送 ") + name;
       title.title = title.textContent;
-      detail.textContent = failed ? "传输中断" : formatBytes(transferredBytes(item)) + " / " + formatBytes(item.total_size) + (item.status === "done" ? " · 已完成" : " · " + formatBytes(Math.round(transferSpeed(item))) + "/s");
-      detail.title = item.path || detail.textContent;
+      const channel = item.target_device_id ? "单聊" : "群聊";
+      const peer = incoming ? displayName(item.from) : (item.target_device_id ? displayName(item.target_device_id) : "全体成员");
+      const label = incoming ? "来自" : "发给";
+      const size = formatBytes(transferredBytes(item)) + " / " + formatBytes(item.total_size);
+      const statuses = { failed: item.error?.startsWith("hash mismatch:") ? "校验失败" : "传输中断",
+        interrupted: "上次传输的连接已断开", requesting: "正在请求续传", waiting: "已请求续传，等待分片",
+        done: item.exported ? "已另存" : "已完成" };
+      detail.textContent = channel + " · " + label + peer + "\n" + size + " · " +
+        (statuses[item.status] || formatBytes(Math.round(transferSpeed(item))) + "/s");
+      detail.title = detail.textContent;
       progress.setAttribute("aria-label", title.textContent);
       progress.max = item.chunk_count || 1;
       progress.value = item.done_chunks || 0;
       inspect.hidden = !failed;
-      retry.hidden = !failed || item.done_chunks >= item.chunk_count;
+      retry.hidden = !(failed || item.status === "interrupted" || item.status === "waiting") || item.done_chunks >= item.chunk_count;
       save.hidden = !incoming || item.status !== "done" || !item.path;
-      inspect.onclick = () => showIssue("文件传输失败 · " + name, item.error || "连接中断");
+      const issueKey = "file:" + item.group_id + ":" + item.file_id;
+      inspect.onclick = () => showIssue("文件传输失败 · " + name, item.error || "连接中断", issueKey, item.failedAt);
       save.onclick = () => saveReceivedFile(item);
       retry.onclick = async () => {
         try { await retryTransfer(item); }
         catch (err) {
+          if (item.status === "done") return;
           item.status = "failed";
           item.error = String(err);
-          reportError("文件续传失败", err);
+          item.failedAt = Date.now();
+          reportError("文件续传失败", item.error, undefined, { key: issueKey, at: item.failedAt,
+            context: "群组：" + item.group_id + "\n文件：" + name + " (" + item.file_id + ")" });
           renderTransfers();
         }
       };

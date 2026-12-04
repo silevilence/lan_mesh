@@ -72,8 +72,35 @@ async fn serve(dir: &Path, group: GroupId, name: &str, peer: Session) -> Result<
         };
         match message {
             Message::Text { header, payload } if payload.content.starts_with("mesh-test-") => {
-                if payload.content == "mesh-test-background" {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                if payload.content == "mesh-test-file-checksum" {
+                    let path = dir.join("checksum-fixture.txt");
+                    tokio::fs::write(&path, b"checksum fixture").await?;
+                    let mut reader = FileChunkReader::open(
+                        &path,
+                        FileId::new(),
+                        group,
+                        peer.device_id(),
+                        MessageTarget::Device {
+                            device_id: header.source_device_id,
+                        },
+                        8,
+                    )
+                    .await?
+                    .with_file_name("checksum-fixture.txt".into())
+                    .with_sender_nickname(Some(name.into()));
+                    while let Some(mut chunk) = reader.next_message().await? {
+                        if let Message::FileChunk { payload, .. } = &mut chunk {
+                            payload.sha256 = "0".repeat(64);
+                        }
+                        peer.route_message(chunk).await?;
+                    }
+                    continue;
+                }
+                if matches!(
+                    payload.content.as_str(),
+                    "mesh-test-background" | "mesh-test-unread"
+                ) {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
                 let text = format!("{name}/{}", payload.content);
                 match header.target {

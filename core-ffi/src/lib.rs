@@ -39,6 +39,12 @@ enum Command {
         address: SocketAddr,
     },
     Members,
+    Rename {
+        name: String,
+    },
+    Follow {
+        address: SocketAddr,
+    },
     Text {
         peer: Option<DeviceId>,
         content: String,
@@ -51,6 +57,9 @@ enum Command {
     },
     Resume {
         row: lan_mesh::MessageId,
+    },
+    StopFile {
+        file_id: FileId,
     },
     Reconnect,
 }
@@ -141,6 +150,12 @@ async fn execute(handle: i64, command: Command) -> Result<Value> {
         .ok_or("群组已关闭")?;
     match command {
         Command::Members => client.members().await,
+        Command::Rename { name } => client.rename(name).await,
+        Command::Follow { address } => {
+            client.session.follow_relay(address).await?;
+            client.session.reconnect_leaf().await?;
+            Ok(Value::Null)
+        }
         Command::Text { peer, content } => client.send_text(peer, content).await,
         Command::File {
             peer,
@@ -149,6 +164,7 @@ async fn execute(handle: i64, command: Command) -> Result<Value> {
             file_id,
         } => client.send_file(peer, path, name, file_id).await,
         Command::Resume { row } => client.resume(row).await,
+        Command::StopFile { file_id } => Ok(client.stop_file(file_id)),
         Command::Reconnect => {
             client.session.reconnect_leaf().await?;
             Ok(Value::Null)

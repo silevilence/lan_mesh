@@ -21,13 +21,19 @@ internal data class GroupView(
     val online: Boolean = false,
     val error: String? = null,
     val members: List<Member> = emptyList(),
-    val messages: List<ChatEntry> = emptyList()
+    val messages: List<ChatEntry> = emptyList(),
+    val previouslyConnected: Boolean = false,
+    val connectionIssue: String? = null,
+    val unread: Map<UUID?, Int> = emptyMap(),
+    val drafts: Map<UUID?, String> = emptyMap()
 )
 
-private class GroupRuntime(val config: GroupConfig) {
+private class GroupRuntime(var config: GroupConfig) {
     var session: MeshSession? = null
     var membersJob: Job? = null
     var membersDirty = false
+    var connectionTimer: Job? = null
+    val uploads = mutableMapOf<UUID, Job>()
 }
 
 class MeshService : Service() {
@@ -41,6 +47,7 @@ class MeshService : Service() {
     private val current = MutableStateFlow<Map<UUID, GroupView>>(emptyMap())
     internal val groups = current.asStateFlow()
     private var foreground = false
+    private var reading: Pair<UUID, UUID?>? = null
     private lateinit var monitor: MeshNetwork
     private val currentNetwork = MutableStateFlow("正在获取网络状态")
     internal val network = currentNetwork.asStateFlow()
@@ -51,11 +58,12 @@ class MeshService : Service() {
             currentNetwork.value = route.transport
             for ((id, runtime) in runtimes) {
                 val session = runtime.session ?: continue
-                change(id) { it.copy(online = false) }
+                change(id) { it.copy(online = false, connectionIssue = null) }
+                watchConnection(runtime)
                 scope.launch {
                     try { session.reconnect() }
                     catch (e: Exception) {
-                        if (runtimes[id] === runtime) change(id) { it.copy(error = e.localizedMessage) }
+                        if (runtimes[id] === runtime) change(id) { it.copy(connectionIssue = e.localizedMessage) }
                     }
                 }
             }
@@ -84,13 +92,13 @@ class MeshService : Service() {
     internal suspend fun discover(): List<FoundRelay> = monitor.discover()
 
     internal fun join(relay: FoundRelay, nickname: String): UUID {
-        val previous = runtimes[relay.group]?.config
-        val config = GroupConfig(relay.group, previous?.deviceId ?: UUID.randomUUID(),
-            relay.address, relay.name.ifBlank { relay.address }, nickname)
-        if (previous != config || current.value[relay.group]?.error != null) {
-            detach(relay.group)
+        val previous = runtimes[relay.group]
+        if (previous == null) {
+            val config = GroupConfig(relay.group, UUID.randomUUID(), relay.address, relay.name.ifBlank { relay.address }, nickname)
             attach(config)
             persist()
+        } else {
+            updateGroup(relay.group, relay.name.ifBlank { previous.config.name }, nickname, relay.address)
         }
         if (!foreground) startForegroundService(Intent(this, MeshService::class.java))
         return relay.group
@@ -107,10 +115,17 @@ class MeshService : Service() {
         val id = config.groupId
         runtimes[id] = runtime
         current.value += id to GroupView(config)
+        open(runtime)
+    }
+
+    private fun open(runtime: GroupRuntime) {
+        val id = runtime.config.groupId
+        watchConnection(runtime)
         transition(id) {
             if (runtimes[id] !== runtime) return@transition
             try {
-                val session = MeshSession.open(config, cacheDir) { raw ->
+                if (runtime.session != null) return@transition
+                val session = MeshSession.open(runtime.config, cacheDir) { raw ->
                     scope.launch {
                         if (runtimes[id] === runtime) event(runtime, JSONObject(raw))
                     }
@@ -120,7 +135,54 @@ class MeshService : Service() {
                     refreshMembers(runtime)
                 }
             } catch (e: Exception) {
-                if (runtimes[id] === runtime) change(id) { it.copy(error = e.message) }
+                runtime.connectionTimer?.cancel()
+                if (runtimes[id] === runtime) change(id) { it.copy(connectionIssue = e.message ?: "连接失败") }
+            }
+        }
+    }
+
+    private fun watchConnection(runtime: GroupRuntime) {
+        runtime.connectionTimer?.cancel()
+        runtime.connectionTimer = scope.launch {
+            delay(12_000)
+            val id = runtime.config.groupId
+            if (runtimes[id] === runtime && current.value[id]?.online == false) {
+                change(id) { it.copy(connectionIssue = "尚未连上中继。请检查两台设备是否在同一局域网，并确认中继仍在运行。") }
+            }
+        }
+    }
+
+    internal fun retry(id: UUID) {
+        val runtime = runtimes[id] ?: return
+        change(id) { it.copy(connectionIssue = null) }
+        val session = runtime.session ?: return open(runtime)
+        watchConnection(runtime)
+        transition(id) {
+            runCatching { session.reconnect() }.onFailure { failure ->
+                if (runtimes[id] === runtime) change(id) { it.copy(connectionIssue = failure.localizedMessage) }
+            }
+        }
+    }
+
+    internal fun updateGroup(id: UUID, name: String, nickname: String, address: String? = null) {
+        val runtime = runtimes[id] ?: return
+        transition(id) {
+            if (runtimes[id] !== runtime) return@transition
+            try {
+                val config = runtime.config
+                val next = config.copy(name = name.trim().ifEmpty { config.name }, nickname = nickname.trim(),
+                    address = address ?: config.address)
+                require(next.nickname.isNotEmpty()) { "请输入昵称" }
+                if (next.nickname != config.nickname) runtime.session?.rename(next.nickname)
+                if (next.address != config.address) runtime.session?.follow(next.address)
+                if (runtimes[id] !== runtime) return@transition
+                runtime.config = next
+                change(id) { it.copy(config = next, error = null) }
+                refreshMembers(runtime)
+                persist()
+                if (runtime.session == null) open(runtime)
+            } catch (e: Exception) {
+                if (runtimes[id] === runtime) change(id) { it.copy(error = "群组设置未保存：${e.localizedMessage}") }
             }
         }
     }
@@ -142,7 +204,9 @@ class MeshService : Service() {
         val id = runtime.config.groupId
         when (event.getString("type")) {
             "connection" -> {
-                change(id) { it.copy(online = event.getBoolean("online"), error = null) }
+                val online = event.getBoolean("online")
+                change(id) { it.copy(online = online, previouslyConnected = online || it.previouslyConnected, connectionIssue = null) }
+                if (online) runtime.connectionTimer?.cancel() else watchConnection(runtime)
                 refreshMembers(runtime)
                 updateNotification()
             }
@@ -152,11 +216,13 @@ class MeshService : Service() {
                 val row = ChatEntry(UUID.fromString(event.getString("id")), event.nullableString("peer")?.let(UUID::fromString),
                     false, event.nullableString("sender") ?: source.take(8), event.getString("name"), event.getLong("time"),
                     file = true, state = event.getString("state"), percent = event.getInt("percent"), path = event.nullableString("path"))
+                val wasUnread = current.value[id]?.unread
                 change(id) { view ->
                     val index = view.messages.indexOfFirst { it.id == row.id }
                     val entries = if (index < 0) view.messages + row else view.messages.toMutableList().also { it[index] = row }
-                    view.copy(messages = entries)
+                    view.copy(messages = entries, unread = if (index < 0) incomingUnread(id, row.peer, view) else view.unread)
                 }
+                if (current.value[id]?.unread != wasUnread) updateNotification()
             }
             "text" -> {
                 val source = UUID.fromString(event.getString("source"))
@@ -164,11 +230,31 @@ class MeshService : Service() {
                     ?: source.toString().take(8)
                 val entry = ChatEntry(UUID.fromString(event.getString("id")), event.nullableString("peer")?.let(UUID::fromString),
                     false, sender, event.getString("content"), event.getLong("time"))
-                change(id) { it.copy(messages = it.messages + entry) }
+                change(id) { it.copy(messages = it.messages + entry, unread = incomingUnread(id, entry.peer, it)) }
+                if (reading != (id to entry.peer)) updateNotification()
             }
             "members" -> refreshMembers(runtime)
             "warning" -> change(id) { it.copy(error = event.getString("text")) }
         }
+    }
+
+    private fun incomingUnread(id: UUID, peer: UUID?, group: GroupView): Map<UUID?, Int> =
+        if (reading == (id to peer)) group.unread
+        else group.unread + (peer to (group.unread.getOrDefault(peer, 0) + 1))
+
+    internal fun readConversation(id: UUID, peer: UUID?) {
+        reading = id to peer
+        if (current.value[id]?.unread?.containsKey(peer) != true) return
+        change(id) { it.copy(unread = it.unread - peer) }
+        updateNotification()
+    }
+
+    internal fun closeConversation(id: UUID, peer: UUID?) {
+        if (reading == (id to peer)) reading = null
+    }
+
+    internal fun draft(id: UUID, peer: UUID?, text: String) {
+        change(id) { it.copy(drafts = if (text.isEmpty()) it.drafts - peer else it.drafts + (peer to text)) }
     }
 
     private fun refreshMembers(runtime: GroupRuntime) {
@@ -193,30 +279,70 @@ class MeshService : Service() {
         }
     }
 
-    internal fun sendFile(id: UUID, peer: UUID?, uri: android.net.Uri) {
+    internal fun sendFile(id: UUID, peer: UUID?, uri: android.net.Uri, displayName: String? = null) {
         val runtime = runtimes[id] ?: return
-        val entry = ChatEntry(UUID.randomUUID(), peer, true, runtime.config.nickname, "所选文件", file = true, state = "准备发送")
-        send(runtime, entry) { session ->
+        val entry = ChatEntry(UUID.randomUUID(), peer, true, runtime.config.nickname, displayName ?: "所选文件", file = true, state = "准备发送")
+        val job = send(runtime, entry) { session ->
             withPickedFile(uri) { file, name ->
                 withContext(Dispatchers.Main) {
                     check(runtimes[id] === runtime) { "群组已关闭" }
-                    editMessage(id, entry.id) { it.copy(text = name, state = "发送中") }
+                    editMessage(id, entry.id) { if (it.state == "正在停止") it else it.copy(text = name, state = "发送中") }
                 }
                 session.file(peer, entry.id, file, name)
             }
         }
+        runtime.uploads[entry.id] = job
+        job.invokeOnCompletion { runtime.uploads.remove(entry.id) }
     }
 
-    private fun send(runtime: GroupRuntime, entry: ChatEntry, operation: suspend (MeshSession) -> Unit) {
-        val id = runtime.config.groupId
-        change(id) { it.copy(messages = it.messages + entry) }
+    internal fun stopFile(group: UUID, row: UUID) {
+        val runtime = runtimes[group] ?: return
+        val session = runtime.session ?: return
+        val job = runtime.uploads[row] ?: return
+        val entry = current.value[group]?.messages?.find { it.id == row } ?: return
+        if (entry.state !in setOf("准备发送", "发送中")) return
+        editMessage(group, row) { it.copy(state = "正在停止") }
         scope.launch {
+            try {
+                val stopped = session.stopFile(row)
+                if (runtimes[group] !== runtime) return@launch
+                if (stopped) {
+                    job.cancel()
+                    editMessage(group, row) { it.copy(state = "已停止发送", detail = "后续分片和续传已停止。已发出的内容无法撤回。") }
+                }
+                // If the write already finished, its job publishes the actual result.
+            } catch (e: Exception) {
+                if (runtimes[group] === runtime) editMessage(group, row) {
+                    it.copy(state = if (it.state == "正在停止") entry.state else it.state, detail = "停止失败：${e.localizedMessage}")
+                }
+            }
+        }
+    }
+
+    internal fun retryText(id: UUID, row: UUID) {
+        val runtime = runtimes[id] ?: return
+        val entry = current.value[id]?.messages?.find { it.id == row } ?: return
+        if (entry.own && !entry.file && entry.state.startsWith("发送失败")) {
+            send(runtime, entry.copy(state = "发送中")) { it.text(entry.peer, entry.text) }
+        }
+    }
+
+    private fun send(runtime: GroupRuntime, entry: ChatEntry, operation: suspend (MeshSession) -> Unit): Job {
+        val id = runtime.config.groupId
+        change(id) { view ->
+            val rows = if (view.messages.any { it.id == entry.id }) view.messages.map { if (it.id == entry.id) entry else it }
+                else view.messages + entry
+            view.copy(messages = rows)
+        }
+        return scope.launch {
             val state = try {
                 operation(checkNotNull(runtime.session) { "群组尚未连接" })
                 if (entry.file) "已发送" else ""
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { "发送失败：${e.localizedMessage}" }
-            if (runtimes[id] === runtime) editMessage(id, entry.id) { it.copy(state = state) }
+            if (runtimes[id] === runtime) editMessage(id, entry.id) {
+                if (it.state == "已停止发送") it else it.copy(state = state)
+            }
         }
     }
 
@@ -224,9 +350,12 @@ class MeshService : Service() {
         val runtime = runtimes[group] ?: return
         val session = runtime.session ?: return
         scope.launch {
-            try { session.resume(row) }
+            try {
+                session.resume(row)
+                if (runtimes[group] === runtime) editMessage(group, row) { it.copy(detail = "已请求补传缺失分片") }
+            }
             catch (e: Exception) {
-                if (runtimes[group] === runtime) change(group) { it.copy(error = e.localizedMessage) }
+                if (runtimes[group] === runtime) editMessage(group, row) { it.copy(detail = "请求续传失败：${e.localizedMessage}。请在连接恢复后重试。") }
             }
         }
     }
@@ -266,6 +395,9 @@ class MeshService : Service() {
     private fun detach(id: UUID) {
         val runtime = runtimes.remove(id) ?: return
         current.value -= id
+        runtime.uploads.values.toList().forEach { it.cancel() }
+        if (reading?.first == id) reading = null
+        runtime.connectionTimer?.cancel()
         runtime.membersJob?.cancel()
         transition(id) { runtime.session?.close() }
     }
@@ -274,10 +406,12 @@ class MeshService : Service() {
         val launch = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val online = current.value.values.count { it.online }
+        val unread = current.value.values.sumOf { it.unread.values.sum() }
+        val summary = "已连接 $online / ${runtimes.size} 个群组" + if (unread == 0) "" else " · $unread 条未读"
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_mesh_status)
             .setContentTitle("LAN Mesh")
-            .setContentText("已连接 $online / ${runtimes.size} 个群组")
+            .setContentText(summary)
             .setContentIntent(launch).setOngoing(true).setOnlyAlertOnce(true).build()
     }
 
@@ -301,7 +435,7 @@ class MeshService : Service() {
     }
 
     companion object {
-        private const val CHANNEL = "mesh_connections"
+        internal const val CHANNEL = "mesh_connections"
         private const val NOTICE = 1
         private const val PREFS = "mesh_sessions"
         internal fun restore(context: Context) {

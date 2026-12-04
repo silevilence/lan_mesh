@@ -75,7 +75,7 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
       time.title = date.toLocaleString();
       time.textContent = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     }
-    const row = { node, author, status, action: null };
+    const row = { node, author, status, action: null, retry: null, issue: null };
     rows.set(item, row);
     itemsByNode.set(node, item);
     paint(item);
@@ -91,9 +91,23 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
     if (row.status.textContent !== status) row.status.textContent = status;
     row.status.hidden = !status;
     row.status.classList.toggle("failed", Boolean(item.issue));
+    if (row.issue !== (item.issue || null)) {
+      row.action?.remove();
+      row.retry?.remove();
+      row.action = row.retry = null;
+      row.issue = item.issue || null;
+    }
     if (row.action) return;
     if (item.issue) {
       row.action = issueButton(item.issue);
+      if (item.retry) {
+        row.retry = document.createElement("button");
+        row.retry.type = "button";
+        row.retry.textContent = "重新发送";
+        row.retry.className = "secondary mini";
+        row.retry.onclick = item.retry;
+        row.node.append(row.retry);
+      }
     } else if (!item.mine && ((item.kind === "file" && item.path) || (item.kind === "update" && item.ready))) {
       row.action = document.createElement("button");
       row.action.type = "button";
@@ -132,7 +146,8 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
     if (!list.length) {
       const empty = document.createElement("p");
       empty.className = "hint";
-      empty.textContent = isGroup ? "还没有群消息。写条消息，或邀请成员加入。" : "还没有单聊消息。";
+      empty.textContent = (isGroup ? "还没有群消息。写条消息，或邀请成员加入。" : "还没有单聊消息。") +
+        " 聊天记录和待另存的文件仅在本次运行中可查看。";
       viewport.append(empty);
     } else {
       const fragment = document.createDocumentFragment();

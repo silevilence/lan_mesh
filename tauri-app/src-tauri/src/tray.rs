@@ -60,18 +60,14 @@ pub(crate) fn setup(app: &mut App) -> tauri::Result<()> {
         .get_webview_window("main")
         .expect("the application must provide the main window");
     let event_window = window.clone();
-    window.on_window_event(move |event| match event {
-        WindowEvent::CloseRequested { api, .. } => {
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
             let settings = event_window.state::<TraySettings>();
             if settings.close_to_tray.load(Ordering::Relaxed) {
                 api.prevent_close();
                 hide_main_window(&event_window);
             }
         }
-        WindowEvent::Resized(_) if event_window.is_minimized().unwrap_or(false) => {
-            hide_main_window(&event_window);
-        }
-        _ => {}
     });
     Ok(())
 }
@@ -88,14 +84,18 @@ pub(crate) fn open_main_window(app: AppHandle) {
 
 #[tauri::command]
 pub(crate) fn is_main_window_visible(app: AppHandle) -> bool {
-    app.get_webview_window("main")
-        .and_then(|window| window.is_visible().ok())
-        .unwrap_or(false)
+    main_window_visible(&app)
+}
+
+pub(crate) fn main_window_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("main").is_some_and(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+    })
 }
 
 fn hide_main_window(window: &tauri::WebviewWindow) {
     let settings = window.state::<TraySettings>();
-    if settings.first_hide.swap(false, Ordering::Relaxed) {
+    if settings.first_hide.swap(false, Ordering::Relaxed) && should_show_tray_hint(window) {
         rfd::MessageDialog::new()
             .set_title("LAN Mesh 将在后台运行")
             .set_description("点击任务栏右侧的 LAN Mesh 图标可以重新打开窗口。要退出程序，右键点击该图标，选择“退出程序”。")
@@ -103,6 +103,19 @@ fn hide_main_window(window: &tauri::WebviewWindow) {
             .show();
     }
     let _ = window.hide();
+}
+
+fn should_show_tray_hint(window: &tauri::WebviewWindow) -> bool {
+    let Ok(dir) = window.path().app_local_data_dir() else {
+        return true;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return true;
+    }
+    match std::fs::File::create_new(dir.join("tray-hint-shown")) {
+        Ok(_) => true,
+        Err(err) => err.kind() != std::io::ErrorKind::AlreadyExists,
+    }
 }
 
 pub(crate) fn show_main_window(app: &AppHandle) {

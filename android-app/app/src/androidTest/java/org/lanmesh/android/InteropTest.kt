@@ -38,24 +38,28 @@ class InteropTest {
 
     private fun waitFor(label: String, predicate: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + 25_000
-        while (!predicate()) {
-            check(SystemClock.elapsedRealtime() < end) { "Timed out waiting for $label" }
+        while (!try { predicate() } catch (_: StaleObjectException) { false }) {
+            check(SystemClock.elapsedRealtime() < end) { "Timed out waiting for $label in ${device.currentPackageName}" }
             SystemClock.sleep(80)
         }
     }
 
     private fun find(selector: BySelector, timeout: Long = 10_000): UiObject2 =
         checkNotNull(device.wait(Until.findObject(selector), timeout)) { "Missing $selector" }
-    private fun tap(text: String) { find(By.text(text)).click() }
-    private fun send(text: String) {
+    private fun tap(selector: BySelector) {
+        waitFor("tap $selector") { device.findObject(selector)?.let { it.click(); true } == true }
+    }
+    private fun tap(text: String) = tap(By.text(text))
+    private fun typeText(text: String, index: Int = 0) {
         val input = By.clazz("android.widget.EditText")
-        waitFor("message editor accepting input") {
-            try {
-                val field = device.findObject(input) ?: return@waitFor false
-                if (field.text != text) field.text = text
-                device.findObject(input)?.text == text
-            } catch (_: StaleObjectException) { false }
+        waitFor("editor $index accepting input") {
+            val field = device.findObjects(input).getOrNull(index) ?: return@waitFor false
+            if (field.text != text) field.text = text
+            device.findObjects(input).getOrNull(index)?.text == text
         }
+    }
+    private fun send(text: String) {
+        typeText(text)
         tap("发送")
     }
     private fun foundMessage(group: UUID, text: String) =
@@ -92,13 +96,18 @@ class InteropTest {
             log("manual join")
             tap("加入群组")
             tap("手动加入")
-            waitFor("manual fields") { device.findObjects(By.clazz("android.widget.EditText")).size == 3 }
-            val fields = device.findObjects(By.clazz("android.widget.EditText"))
-            fields[0].text = "Android-Test"
-            fields[1].text = "10.0.2.2"
-            fields[2].text = portA
+            waitFor("manual fields") { device.findObjects(By.clazz("android.widget.EditText")).size == 4 }
+            typeText("Android-Test")
+            val payload = org.json.JSONObject().put("version", 1).put("group_id", groupA.toString()).put("group_name", "Alpha")
+                .put("relay_addrs", org.json.JSONArray().put("10.0.2.2:$portA"))
+            val code = java.util.Base64.getEncoder().encodeToString(payload.toString().toByteArray())
+            typeText("群组：Alpha\n分享码：lanmesh:$code", 1)
             tap("连接群组")
-            device.wait(Until.findObject(By.res("com.android.permissioncontroller", "permission_allow_button")), 2500)?.click()
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                tap("继续")
+                tap(By.res("com.android.permissioncontroller", "permission_allow_button"))
+            }
             waitFor("Alpha connected with distant peer") {
                 val view = service.groups.value[groupA]
                 view?.online == true && view.members.any { it.id == peerA && it.online }
@@ -106,23 +115,84 @@ class InteropTest {
             send("mesh-test-group-群聊📬")
             find(By.text("Peer-Alpha/mesh-test-group-群聊📬"))
             log("two-hop group reply")
+            typeText("Draft-check-42")
+            tap("成员")
+            tap("群聊")
+            find(By.text("Draft-check-42"))
+            tap("群设置")
+            find(By.text("群组设置"))
+            waitFor("group setting fields") { device.findObjects(By.clazz("android.widget.EditText")).size >= 2 }
+            typeText("同事 Alpha")
+            typeText("Android-Updated", 1)
+            tap("保存")
+            waitFor("session retained after rename") {
+                val view = service.groups.value[groupA]
+                view?.config?.nickname == "Android-Updated" && view.config.name == "同事 Alpha" &&
+                    view.messages.any { it.text == "Peer-Alpha/mesh-test-group-群聊📬" }
+            }
+            instrumentation.runOnMainSync {
+                repeat(20) { service.sendText(groupA, null, "history-$it") }
+            }
+            waitFor("history sent") { service.groups.value[groupA]?.messages?.count { it.text.startsWith("history-") } == 20 }
+            device.swipe(device.displayWidth / 2, device.displayHeight / 3,
+                device.displayWidth / 2, device.displayHeight * 2 / 3, 22)
+            tap("回到最新消息")
+            find(By.text("history-19"))
             tap("成员")
             tap("Peer-Alpha")
             send("mesh-test-direct-私聊")
             find(By.text("Peer-Alpha/mesh-test-direct-私聊"))
             assertFalse(device.hasObject(By.text("Peer-Alpha/mesh-test-group-群聊📬")))
             assertTrue(service.groups.value[groupA]!!.messages.any { it.peer == peerA && it.text == "Peer-Alpha/mesh-test-direct-私聊" })
+            send("mesh-test-unread")
+            tap("返回")
+            tap(By.textContains("查看未读消息"))
+            tap("Peer-Alpha · 1 条未读")
+            find(By.text("Peer-Alpha/mesh-test-unread"))
+            waitFor("private conversation marked read") { peerA !in service.groups.value.getValue(groupA).unread }
             log("isolated direct reply")
+
+            val stopName = "mesh-stop-$run.bin"
+            val cancelValues = ContentValues(content).apply { put(MediaStore.Downloads.DISPLAY_NAME, stopName) }
+            val large = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cancelValues)!!
+            try {
+                context.contentResolver.openOutputStream(large)!!.use { output ->
+                    repeat(32) { output.write(data) }
+                }
+                lateinit var staging: UUID
+                instrumentation.runOnMainSync {
+                    service.sendFile(groupA, peerA, large)
+                    staging = service.groups.value.getValue(groupA).messages.last().id
+                    service.stopFile(groupA, staging)
+                }
+                waitFor("stop during staging") {
+                    service.groups.value.getValue(groupA).messages.any { it.id == staging && it.state == "已停止发送" }
+                }
+                tap("发送文件")
+                if (!device.wait(Until.hasObject(By.text(stopName)), 2500)) downloadsFolder()
+                tap(stopName)
+                tap("确认发送")
+                waitFor("active outgoing chunks") {
+                    service.groups.value.getValue(groupA).messages.any { it.text == stopName && (it.percent ?: 0) in 1..99 }
+                }
+                tap("停止发送")
+                waitFor("only selected upload stopped") {
+                    service.groups.value.getValue(groupA).messages.any { it.text == stopName && it.state == "已停止发送" }
+                }
+                log("stopped local staging and active file; next file remains independent")
+            } finally { context.contentResolver.delete(large, null, null) }
 
             tap("发送文件")
             if (!device.wait(Until.hasObject(By.text(inputName)), 2500)) downloadsFolder()
             tap(inputName)
+            find(By.textContains("Peer-Alpha（私聊）"))
+            tap("确认发送")
             waitFor("verified returned file") {
                 service.groups.value[groupA]?.messages?.any { it.peer == peerA && it.text == "mesh-roundtrip.bin" && it.path != null } == true
             }
             tap("另存为")
             downloadsFolder()
-            find(By.clazz("android.widget.EditText")).text = savedName
+            typeText(savedName)
             val save = device.findObject(By.res("android", "button1"))
                 ?: find(By.text(java.util.regex.Pattern.compile("SAVE|Save|保存")))
             save.click()
@@ -132,6 +202,15 @@ class InteropTest {
             val actual = device.executeShellCommand("sha256sum /sdcard/Download/$savedName").substringBefore(' ')
             assertEquals(hash, actual)
             log("document pick, resume in both directions, SHA256, document export $hash")
+
+            send("mesh-test-file-checksum")
+            find(By.text("文件未保存，请让发送者重新发送。"))
+            tap("复制错误")
+            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+            var diagnostic = ""
+            instrumentation.runOnMainSync { diagnostic = clipboard.primaryClip?.getItemAt(0)?.text.toString() }
+            assertTrue(diagnostic.contains("checksum-fixture.txt") && diagnostic.contains("SHA256") && diagnostic.contains("Peer-Alpha"))
+            log("corrupt download recovery and copied diagnostic")
 
             tap("返回")
             tap("返回")
@@ -158,17 +237,24 @@ class InteropTest {
             device.executeShellCommand("svc data disable")
             device.executeShellCommand("svc wifi disable")
             waitFor("network loss") { service.network.value == "网络已断开" && service.groups.value.values.all { !it.online } }
+            // Exercise a send already dispatched when the transport drops.
+            instrumentation.runOnMainSync { service.sendText(groupB, null, "mesh-test-retry-offline") }
+            waitFor("failed text remains on its original row") {
+                service.groups.value[groupB]?.messages?.any { it.text == "mesh-test-retry-offline" && it.state.startsWith("发送失败") } == true
+            }
             device.executeShellCommand("svc wifi enable")
             // Android may disable automatic association on this internet-isolated AVD.
             // Selecting the saved WLAN restores the network; Mesh must reconnect by itself.
             device.executeShellCommand("am start -f 0x10008000 -a android.settings.WIFI_SETTINGS")
-            find(By.text("AndroidWifi"), 20_000).click()
+            tap("AndroidWifi")
             waitFor("Wi-Fi reconnect") {
                 service.network.value == "Wi-Fi" && service.groups.value.values.count { it.online } == 2
             }
             assertEquals(identities, service.groups.value.mapValues { it.value.config.deviceId })
             launch()
             if (!device.wait(Until.hasObject(By.clazz("android.widget.EditText")), 2500)) tap("Beta")
+            tap("重试发送")
+            find(By.text("Peer-Beta/mesh-test-retry-offline"))
             send("mesh-test-reconnected")
             find(By.text("Peer-Beta/mesh-test-reconnected"))
             log("Wi-Fi loss and verified reconnection of both identities")
@@ -210,6 +296,10 @@ class InteropTest {
             find(By.text("Peer-Beta/mesh-test-restored"))
             log("process restart retained device identities and restored messaging")
             tap("退出群组")
+            find(By.textContains("未另存的文件"))
+            tap("取消")
+            find(By.text("Peer-Beta/mesh-test-restored"))
+            tap("退出群组")
             tap("退出")
             waitFor("Beta removed") { beta !in service.groups.value }
             val alpha = service.groups.value.values.single()
@@ -224,7 +314,7 @@ class InteropTest {
             assertEquals("[]", saves.getString("groups", ""))
             if (device.hasObject(By.text("后台连接设置"))) {
                 tap("后台连接设置")
-                tap("打开系统设置")
+                tap("系统电池设置")
                 waitFor("system battery settings") { device.currentPackageName == "com.android.settings" }
                 device.pressBack()
             }

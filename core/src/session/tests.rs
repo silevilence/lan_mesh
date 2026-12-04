@@ -5,6 +5,8 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
+mod delivery;
+
 fn header() -> MessageHeader {
     MessageHeader {
         message_id: MessageId::new(),

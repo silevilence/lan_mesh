@@ -17,6 +17,8 @@ pub(crate) struct PersistedGroup {
     pub(crate) status: GroupAvailability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_error_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
@@ -101,6 +103,9 @@ impl GroupStore {
             .find(|group| group.group_id == group_id)
             .ok_or_else(|| "saved group not found".to_string())?;
         group.status = status;
+        group.last_error_at_ms = last_error
+            .as_ref()
+            .map(|_| lan_mesh_core::now_timestamp_ms());
         group.last_error = last_error;
         self.write(&updated).await?;
         *groups = updated;
@@ -155,14 +160,37 @@ mod tests {
             local_ip: None,
             status: GroupAvailability::Unreachable,
             last_error: Some("unreachable".into()),
+            last_error_at_ms: None,
         };
         store.upsert(group.clone()).await.unwrap();
 
         let reloaded = GroupStore::load(path.clone());
         assert_eq!(reloaded.list().await.len(), 1);
-        assert_eq!(
-            reloaded.find(group.group_id).await.unwrap().group_name,
-            "测试群组"
+        let legacy = reloaded.find(group.group_id).await.unwrap();
+        assert_eq!(legacy.group_name, "测试群组");
+        assert_eq!(legacy.last_error_at_ms, None);
+
+        reloaded
+            .set_status(
+                group.group_id,
+                GroupAvailability::Unreachable,
+                Some("offline".into()),
+            )
+            .await
+            .unwrap();
+        let failure = GroupStore::load(path).find(group.group_id).await.unwrap();
+        assert!(failure.last_error_at_ms.is_some());
+        reloaded
+            .set_status(group.group_id, GroupAvailability::Connected, None)
+            .await
+            .unwrap();
+        assert!(
+            reloaded
+                .find(group.group_id)
+                .await
+                .unwrap()
+                .last_error_at_ms
+                .is_none()
         );
 
         let _ = tokio::fs::remove_dir_all(directory).await;

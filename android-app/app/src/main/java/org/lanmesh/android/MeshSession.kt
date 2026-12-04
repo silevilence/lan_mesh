@@ -60,8 +60,17 @@ internal class MeshSession private constructor(private val handle: Long) {
     }
 
     suspend fun resume(row: UUID) = withContext(Dispatchers.IO) { Native.call(handle, request("resume").put("row", row.toString()).toString()); Unit }
+    suspend fun stopFile(id: UUID): Boolean = withContext(Dispatchers.IO) {
+        Native.call(handle, request("stop_file").put("file_id", id.toString()).toString()).toBooleanStrict()
+    }
 
     suspend fun reconnect() = withContext(Dispatchers.IO) { Native.call(handle, request("reconnect").toString()); Unit }
+    suspend fun rename(name: String) = withContext(Dispatchers.IO) {
+        Native.call(handle, request("rename").put("name", name).toString()); Unit
+    }
+    suspend fun follow(address: String) = withContext(Dispatchers.IO) {
+        Native.call(handle, request("follow").put("address", address).toString()); Unit
+    }
     suspend fun close() = withContext(Dispatchers.IO) { Native.close(handle) }
 
     companion object {

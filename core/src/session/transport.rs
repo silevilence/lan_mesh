@@ -1,5 +1,20 @@
 use super::*;
 
+// A user send completes after the TCP writer has processed this frame.
+pub(super) fn queue_write(
+    sender: &mpsc::UnboundedSender<Outbound>,
+    message: Message,
+) -> Result<tokio::sync::oneshot::Receiver<Result<(), NetworkError>>, NetworkError> {
+    let (written, result) = tokio::sync::oneshot::channel();
+    sender
+        .send(Outbound {
+            message,
+            written: Some(written),
+        })
+        .map_err(|_| NetworkError::ChannelClosed)?;
+    Ok(result)
+}
+
 pub(super) async fn connect_stream(
     peer_addr: SocketAddr,
     local_ip: Option<IpAddr>,

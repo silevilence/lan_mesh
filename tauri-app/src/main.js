@@ -7,6 +7,7 @@ import { showIssue, recordIssue, reportError, setStatus } from "./feedback.mjs";
 import {
   cleanNickname,
   conversationPresentation,
+  groupExitLabel,
   displayName as formatDisplayName,
   rememberNickname as cacheNickname,
   routeLabel as formatRouteLabel,
@@ -30,6 +31,7 @@ const state = {
   members: [],
   savedGroups: [],
   routes: [],
+  neighbors: [],
   relays: [],
   networkInterfaces: [],
   groupMessages: [],
@@ -84,17 +86,28 @@ const { checkForUpdate, installReceivedUpdate } = setupUpdates({ call, state, fo
 const timeline = createTimeline({ displayName, saveReceivedFile, installReceivedUpdate });
 const { renderSessionList, renderMembers, renderTransfers, showChat } = createSidebar({
   state, displayName, routeLabel, openGroup, openDirect, activateSavedGroup, retrySavedGroup,
-  deleteSavedGroup, closeCurrentSession, openJoinDialog: (relay) => openJoinDialog(relay), showIssue,
+  deleteSavedGroup, reviewGroup, openJoinDialog: (relay) => openJoinDialog(relay), showIssue,
   reportError, saveReceivedFile, retryTransfer, formatBytes, transferredBytes, transferSpeed, markConversationRead,
 });
-const { openJoinDialog, loadNetworkInterfaces } = setupGroupForms({ state, call, setSession, renderSessionList });
+const { openCreateDialog, openJoinDialog, loadNetworkInterfaces } = setupGroupForms({ state, call, setSession, renderSessionList, loadSavedGroups });
 const messages = $("messages");
 const events = $("events");
 
 const eventLines = [];
+const eventNames = {
+  "neighbor-online": "设备已连接", "neighbor-offline": "设备已断开",
+  "message-received": "收到消息", "member-changed": "成员信息已变更",
+  "transfer-progress": "文件传输", "groups-changed": "群组列表已更新",
+  "update-progress": "下载应用更新", "update-package-ready": "收到并校验了更新包",
+  "notification-opened": "已打开消息通知", "desktop-error": "桌面操作失败",
+};
 function log(name, payload) {
-  const context = [payload?.group_id, payload?.file_id, payload?.message?.type, payload?.status].filter(Boolean);
-  eventLines.push([new Date().toLocaleTimeString(), name, ...context].join(" · "));
+  const groupId = payload?.group_id || payload?.groupId;
+  const groupName = state.savedGroups.find((g) => g.group_id === groupId)?.group_name;
+  const action = payload?.operation || eventNames[name.replace("mesh://", "")] || name;
+  const progress = { running: "传输中", done: "已完成", failed: "已中断" }[payload?.status];
+  const context = [name, groupId, payload?.file_id, payload?.message?.type, payload?.status].filter(Boolean);
+  eventLines.push([new Date().toLocaleTimeString(), groupName || (groupId && "群组 " + short(groupId)), action, payload?.file_name, progress].filter(Boolean).join(" · ") + "  (" + context.join(" · ") + ")");
   if (eventLines.length > 100) eventLines.shift();
   if (events.parentElement.open) events.textContent = eventLines.join("\n");
 }
@@ -171,12 +184,13 @@ function setSession(session, groupName = "") {
   state.selected = { type: "group" };
   state.members = [];
   state.routes = [];
+  state.neighbors = [];
   Object.assign(state, conversationsFor(session.group_id));
   restoreDraft();
   showChat();
   rememberNickname(session.device_id, state.settings.nickname);
   setStatus("已打开 " + groupNameOf(session));
-  void announceNickname();
+  if (session.status !== "unreachable") void announceNickname();
   loadSavedGroups();
   renderAll();
 }
@@ -187,6 +201,7 @@ function clearSession() {
   state.selected = null;
   state.members = [];
   state.routes = [];
+  state.neighbors = [];
   state.groupMessages = [];
   state.directMessages = new Map();
   state.transfers = new Map();
@@ -198,10 +213,23 @@ function clearSession() {
   renderAll();
 }
 
+let groupListVersion = 0;
 async function loadSavedGroups() {
+  const version = ++groupListVersion;
   try {
-    state.savedGroups = await call("list_saved_groups");
+    const groups = await call("list_saved_groups");
+    if (version !== groupListVersion) return;
+    for (const group of groups) {
+      const old = state.savedGroups.find((item) => item.group_id === group.group_id);
+      if (group.last_error && (old?.last_error !== group.last_error || old?.last_error_at_ms !== group.last_error_at_ms)) {
+        recordIssue("连接群组失败 · " + group.group_name, group.last_error, { key: "group:" + group.group_id, at: group.last_error_at_ms ?? null });
+      }
+    }
+    state.savedGroups = groups;
+    const active = groups.find((g) => g.group_id === state.session?.group_id);
+    if (active) state.session.status = active.status;
     renderSessionList();
+    if (active) renderConversation();
   } catch (err) {
     reportError("读取群组列表失败", err);
   }
@@ -236,10 +264,13 @@ function renderSendHint() {
     state.settings.sendKey === "enter"
       ? "Enter 发送，Shift+Enter 或 Ctrl+Enter 换行。"
       : "Ctrl+Enter 发送，Enter 换行。";
+  const send = $("send-text").querySelector("button[type=submit]");
+  send.title = $("send-hint").textContent;
+  send.setAttribute("aria-describedby", "send-hint");
 }
 
 function routeLabel(member) {
-  return formatRouteLabel(member, state.routes);
+  return formatRouteLabel(member, state.routes, state.neighbors);
 }
 
 function openGroup() {
@@ -281,7 +312,12 @@ function renderConversation() {
   const presentation = conversationPresentation(state.session, state.selected, displayName);
   $("peer-title").textContent = presentation.title;
   $("message-input").placeholder = isGroup ? "写消息给群成员…" : "写消息给" + displayName(state.selected.id) + "…";
-  $("peer-subtitle").textContent = isGroup ? sessionLabel() : groupNameOf(state.session) + " · 单聊";
+  const disconnected = state.session.status === "unreachable";
+  const subtitle = isGroup ? sessionLabel() : groupNameOf(state.session) + " · 单聊";
+  $("peer-subtitle").textContent = disconnected ? "连接中断 · 重连后可发送" : subtitle;
+  $("peer-subtitle").title = disconnected ? subtitle + " · 连接中断，草稿保留，重连后可发送" : subtitle;
+  $("send-text").querySelector("button[type=submit]").disabled = disconnected;
+  $("attach-file").disabled = disconnected;
   $("peer-title").title = presentation.title;
   $("chat-avatar").textContent = Array.from(isGroup ? presentation.title : displayName(state.selected.id))[0];
   $("chat-avatar").classList.toggle("person", !isGroup);
@@ -359,8 +395,8 @@ function markUpdatePackageReady(payload) {
   for (const list of messagesByConversation) {
     const item = list.find((message) => message.kind === "update" && message.file_id === payload.file_id);
     if (item) {
-      item.ready = true;
-      item.status = "文件已校验，可以安装";
+      item.ready = payload.installable === true;
+      item.status = item.ready ? "文件已校验，可以安装" : `文件已校验，版本不高于当前版本 ${payload.current_version || $("settings-version").textContent}，无需安装`;
       if (payload.group_id === state.session?.group_id) timeline.update(item);
       return;
     }
@@ -368,7 +404,7 @@ function markUpdatePackageReady(payload) {
 }
 
 async function refreshMembers() {
-  if (!state.session) return;
+  if (!state.session || state.session.status === "unreachable") return;
   const groupId = state.session.group_id;
   try {
     const [memberList, statusSnapshot] = await Promise.all([
@@ -379,6 +415,7 @@ async function refreshMembers() {
     syncMemberNicknames(state.nicknames, memberList);
     state.members = memberList.sort((a, b) => text(a.device_id).localeCompare(text(b.device_id)));
     state.routes = statusSnapshot.routes;
+    state.neighbors = statusSnapshot.neighbors || [];
     renderMembers();
     renderConversation();
   } catch (err) {
@@ -414,8 +451,16 @@ async function retrySavedGroup(group) {
   try {
     const active = await call("retry_saved_group", { groupId: group.group_id });
     if (version !== navigationVersion) return false;
+    if (state.session?.group_id === active.group_id) {
+      Object.assign(state.session, active, { status: "connected" });
+      showChat();
+      renderAll();
+      void announceNickname();
+      void loadSavedGroups();
+    } else {
+      setSession(active, active.group_name);
+    }
     setStatus(`已重新连接 ${active.group_name}`);
-    setSession(active, active.group_name);
     return true;
   } catch (err) {
     reportError("重连失败", err);
@@ -423,32 +468,37 @@ async function retrySavedGroup(group) {
   }
 }
 
+function reviewGroup(group) {
+  if (state.session?.group_id === group.group_id) showChat();
+  else if (group.status === "unreachable") setSession({ ...group });
+  else return activateSavedGroup(group);
+}
+
 async function deleteSavedGroup(group) {
-  if (!confirm(`从本机移除“${group.group_name}”？此操作会断开本机与该群的连接，并删除保存的群组记录。`)) return;
+  if (group.group_id === state.session?.group_id) saveDraft();
+  const chat = state.conversations.get(group.group_id);
+  const unsavedFiles = [...(chat?.transfers.values() || [])]
+    .filter((f) => f.direction === "incoming" && f.status === "done" && !f.exported).length;
+  const action = groupExitLabel(group);
+  const notice = [action + "“" + groupNameOf(group) + "”？"];
+  if (action === "停止本机中继") notice.push("本机将停止转发。依赖本机的成员可能断线。");
+  notice.push("本机将移除群组记录和本次运行的聊天记录。");
+  if (chat?.drafts.size) notice.push("还有 " + chat.drafts.size + " 个会话有未发送的草稿。");
+  if (unsavedFiles) notice.push("还有 " + unsavedFiles + " 个接收文件未另存，移除后将无法从聊天或传输列表另存。");
+  if (chat?.drafts.size || unsavedFiles) notice.push("如需处理，请取消并选择“查看本群聊天和文件”。");
+  if (!confirm(notice.join("\n\n"))) return false;
   try {
-    await call("delete_saved_group", { groupId: group.group_id });
+    const command = group.group_id === state.session?.group_id ? "close_session" : "delete_saved_group";
+    await call(command, { groupId: group.group_id });
+    forgetRelayGroup(group.group_id);
     state.conversations.delete(group.group_id);
     if (group.group_id === state.session?.group_id) clearSession();
     await loadSavedGroups();
     setStatus("已删除群组记录");
+    return true;
   } catch (err) {
     reportError("删除失败", err);
   }
-}
-
-async function closeCurrentSession() {
-  if (!state.session) return;
-  const action = state.session.role === "relay" ? "停止本机群组" : "退出群组";
-  const groupId = state.session.group_id;
-  const effect = state.session.role === "relay"
-    ? "本机将停止为这个群组转发消息，并删除本机的群组记录。"
-    : "本机将断开与这个群组的连接，并删除群组记录。";
-  if (!confirm(`${action}“${groupNameOf(state.session)}”？\n\n${effect}`)) return;
-  await call("close_session", { groupId });
-  forgetRelayGroup(groupId);
-  state.conversations.delete(groupId);
-  if (state.session?.group_id === groupId) clearSession();
-  loadSavedGroups();
 }
 
 function formatBytes(value) {
@@ -484,23 +534,26 @@ function rememberTransfer(payload) {
   if (payload.status !== "failed") chunks.add(payload.chunk_index);
   if (payload.status === "failed" && payload.error?.startsWith("hash mismatch:")) chunks.clear();
   if (payload.status === "failed" && (old.status !== "failed" || old.error !== payload.error)) {
-    recordIssue("文件传输失败 · " + (payload.file_name || payload.file_id), payload.error);
+    old.failedAt = now;
+    recordIssue("文件传输失败 · " + (payload.file_name || payload.file_id), payload.error, {
+      key: "file:" + payload.group_id + ":" + payload.file_id, at: now,
+      context: "群组：" + payload.group_id + "\n文件：" + payload.file_id,
+    });
   }
   const done_chunks = chunks.size;
   const status = payload.direction === "outgoing" && payload.status !== "failed"
     ? (done_chunks >= payload.chunk_count ? "done" : "running")
     : payload.status;
-  chat.transfers.set(payload.file_id, {
-    ...old,
+  Object.assign(old, {
     ...payload,
     chunks,
     done_chunks,
     updatedAt: now,
     status,
-    announced: old.announced || (payload.direction === "incoming" && status === "done" && payload.path),
   });
-  if (payload.direction === "incoming" && status === "done" && payload.path && !old.announced) {
-    addReceivedFile(payload);
+  chat.transfers.set(payload.file_id, old);
+  if (payload.direction === "incoming" && status === "done" && payload.path && !old.message) {
+    old.message = addReceivedFile(payload);
   }
   if (payload.group_id === state.session?.group_id) renderTransfers();
 }
@@ -512,9 +565,11 @@ function addReceivedFile(payload) {
   const item = {
     from: payload.from,
     mine: false,
-    status: "已接收",
+    status: "已接收 · 请在退出前另存",
     content: `文件已接收：${fileName}`,
     kind: "file",
+    group_id: payload.group_id,
+    file_id: payload.file_id,
     file_name: fileName,
     path: payload.path,
     at: Date.now(),
@@ -524,35 +579,46 @@ function addReceivedFile(payload) {
     if (!chat.directMessages.has(peer)) chat.directMessages.set(peer, []);
     pushMessage(chat.directMessages.get(peer), item, current);
     if (!item.mine) markUnread(chat, peer);
-    return;
+    return item;
   }
   pushMessage(chat.groupMessages, item, current);
   if (!item.mine) markUnread(chat, "group");
+  return item;
 }
 
 async function saveReceivedFile(item) {
   try {
     const saved = await call("save_file_as", { path: item.path, fileName: item.file_name });
+    const transfer = state.conversations.get(item.group_id)?.transfers.get(item.file_id);
+    if (transfer) {
+      transfer.exported = true;
+      if (transfer.message) {
+        transfer.message.status = "已另存";
+        timeline.update(transfer.message);
+      }
+    }
+    if (item.group_id === state.session?.group_id) renderTransfers();
     setStatus(`已另存为：${saved}`);
   } catch (err) {
     if (err !== "未选择保存位置") reportError("另存文件失败", err);
   }
 }
 
-function markInterruptedTransfers(reason) {
-  for (const item of state.transfers.values()) {
-    if (item.done_chunks < item.chunk_count) {
-      item.status = "failed";
-      item.error = reason;
-    }
+function markInterruptedTransfers(groupId, neighborId) {
+  const chat = state.conversations.get(groupId);
+  if (!chat) return;
+  const group = state.savedGroups.find((g) => g.group_id === groupId) || (state.session?.group_id === groupId && state.session);
+  for (const item of chat.transfers.values()) {
+    if (item.status === "failed" || item.status === "done") continue;
+    if (group?.role === "leaf" || (neighborId && item.neighbor_id === neighborId)) item.status = "interrupted";
   }
-  renderTransfers();
+  if (groupId === state.session?.group_id) renderTransfers();
 }
 
 async function retryTransfer(item) {
   const missing = missingChunks(item);
   if (!missing.length) return;
-  item.status = "running";
+  item.status = "requesting";
   item.error = "";
   renderTransfers();
   const groupId = item.group_id || state.session?.group_id;
@@ -561,6 +627,8 @@ async function retryTransfer(item) {
     await call("resume_file_transfer", { groupId, fileId: item.file_id, missingChunks: missing });
   } else {
     await call("request_file_resume", { groupId, fileId: item.file_id, missingChunks: missing, targetDeviceId: item.from || null });
+    if (item.status === "requesting") item.status = "waiting";
+    if (state.session?.group_id === groupId) renderTransfers();
   }
 }
 
@@ -577,9 +645,9 @@ async function openNotificationTarget(data = {}) {
   else openGroup();
 }
 
-$("welcome-create").onclick = () => showDialog("create-dialog");
+$("welcome-create").onclick = openCreateDialog;
 $("welcome-join").onclick = () => openJoinDialog();
-$("open-create").addEventListener("click", () => showDialog("create-dialog"));
+$("open-create").addEventListener("click", openCreateDialog);
 $("open-join").addEventListener("click", () => openJoinDialog());
 $("close-create").addEventListener("click", () => closeDialog("create-dialog"));
 $("close-join").addEventListener("click", () => closeDialog("join-dialog"));
@@ -602,6 +670,9 @@ $("open-settings-view").addEventListener("click", () => {
   renderAll();
 });
 $("save-settings").addEventListener("click", async () => {
+  const save = $("save-settings");
+  if (save.disabled) return;
+  save.disabled = true;
   state.settings.nickname = cleanNickname($("nickname").value);
   state.settings.sendKey = $("send-key").value;
   state.settings.closeToTray = $("close-to-tray").checked;
@@ -609,35 +680,61 @@ $("save-settings").addEventListener("click", async () => {
   state.settings.retainInstaller = $("retain-installer").checked;
   try {
     await saveSettings();
+    const groups = (await call("list_saved_groups")).filter((group) => group.status === "connected");
+    const nickname = senderNickname();
+    const results = await Promise.allSettled(groups.map((group) => call("announce_nickname", { groupId: group.group_id, nickname })));
+    const failed = groups.flatMap((group, i) => results[i].status === "rejected"
+      ? [{ group, reason: results[i].reason }] : []);
+    if (failed.length) {
+      const names = failed.map(({ group }) => group.group_name).join("、");
+      const details = failed.map(({ group, reason }) => `${group.group_name}（${group.group_id}）：${reason}`).join("\n");
+      reportError(`设置已保存，以下群的昵称未同步：${names}。可重新保存。`, details);
+    } else {
+      setStatus("设置已保存");
+    }
+    await refreshMembers();
   } catch (err) {
     reportError("设置未完全生效，请重新保存", err);
-    return;
+  } finally {
+    save.disabled = false;
   }
-  void announceNickname();
-  setStatus("设置已保存");
 });
 
 $("send-text").addEventListener("submit", async (event) => {
   event.preventDefault();
   const content = $("message-input").value.trim();
-  if (!content || !state.selected) { $("message-input").focus(); return; }
-  const selection = state.selected;
+  if (!content || !state.selected || state.session.status === "unreachable") { $("message-input").focus(); return; }
   const item = { mine: true, from: state.session?.device_id, content, status: "发送中", kind: "text" };
+  const groupId = state.session.group_id;
+  const target = state.selected.id || null;
+  item.retry = () => deliverText(item, groupId, target);
   pushMessage(activeMessages(), item);
-  $("message-input").value = "";
+  await deliverText(item, groupId, target);
+});
+
+async function deliverText(item, groupId, target) {
+  if (state.session?.group_id !== groupId || (state.selected?.id || null) !== target) return;
+  if (state.session.status === "unreachable") { setStatus("连接中断，重连后可重新发送。"); return; }
+  if (item.sending) return;
+  item.sending = true;
+  item.issue = null;
+  item.status = target && !state.routes.some((r) => r.target_device_id === target) ? "正在查找对方并发送…" : "发送中";
+  timeline.update(item);
+  if ($("message-input").value.trim() === item.content) $("message-input").value = "";
+  const args = { groupId, content: item.content, senderNickname: senderNickname() };
   try {
-    item.messageId =
-      state.selected.type === "group"
-        ? await call("send_group_text", { groupId: state.session.group_id, content, senderNickname: senderNickname() })
-        : await call("send_direct_text", { groupId: state.session.group_id, targetDeviceId: state.selected.id, content, senderNickname: senderNickname() });
+    item.messageId = target ? await call("send_direct_text", { ...args, targetDeviceId: target }) : await call("send_group_text", args);
     item.status = "已发送";
   } catch (err) {
-    item.status = "发送失败";
-    item.issue = reportError("消息发送失败", err);
-    if (state.selected === selection && !$("message-input").value) $("message-input").value = content;
+    const reason = String(err);
+    item.status = reason.startsWith("没有已连接的设备") ? "还没有成员在线，请稍后重试" :
+      reason.startsWith("暂时联系不到设备") ? "暂时联系不到对方，请稍后重试" : "发送失败";
+    item.issue = reportError("消息发送失败", "群组：" + groupId + (target ? "\n接收设备：" + target : "\n群发") + "\n" + err);
+    if (state.session?.group_id === groupId && (state.selected?.id || null) === target && !$("message-input").value) $("message-input").value = item.content;
   }
+  item.sending = false;
   timeline.update(item);
-});
+}
 
 $("message-input").addEventListener("keydown", (event) => {
   if (event.isComposing || event.keyCode === 229 || event.shiftKey) return;
@@ -669,6 +766,7 @@ async function sendOneFile(path) {
     setStatus("请先选择会话和文件。");
     return;
   }
+  if (state.session.status === "unreachable") { setStatus("连接中断，重连后可发送文件。"); return; }
   const selection = state.selected;
   const item = { mine: true, from: state.session?.device_id, content: path.split(/[\\/]/).at(-1), status: "发送中", kind: "file" };
   pushMessage(activeMessages(), item);
@@ -698,7 +796,9 @@ async function sendFiles(paths) {
   const groupId = state.session.group_id;
   const target = state.selected;
   const recipient = target.type === "group" ? groupNameOf(state.session) : displayName(target.id);
-  if (!confirm(`向「${recipient}」发送 ${uniquePaths.length} 个文件？\n\n${uniquePaths.join("\n")}`)) return;
+  if (state.session.status === "unreachable") { setStatus("连接中断，重连后可发送文件。"); return; }
+  const names = uniquePaths.map((path) => path.split(/[\\/]/).at(-1));
+  if (!confirm(`向「${recipient}」发送 ${uniquePaths.length} 个文件？\n\n${names.join("\n")}`)) return;
   for (const path of uniquePaths) {
     if (state.session?.group_id !== groupId || state.selected !== target) {
       setStatus("聊天对象已切换，剩余文件未发送。");
@@ -789,8 +889,7 @@ if (listen) {
       log(name, payload);
       if (name === "mesh://desktop-error") return reportError(payload.operation, payload.error);
       if (name === "mesh://groups-changed") {
-        loadSavedGroups();
-        if (state.session) void refreshMembers();
+        void loadSavedGroups().then(refreshMembers);
         return;
       }
       if (name === "mesh://notification-opened") {
@@ -800,6 +899,7 @@ if (listen) {
       if (name === "mesh://message-received") return addIncoming(payload.message, payload.group_id);
       if (name === "mesh://transfer-progress") return rememberTransfer(payload);
       if (name === "mesh://update-package-ready") return markUpdatePackageReady(payload);
+      if (name === "mesh://neighbor-offline") markInterruptedTransfers(payload.group_id, payload.neighbor_id);
       if (payload?.group_id && payload.group_id !== state.session?.group_id) return;
       if (name === "mesh://member-changed" && payload.nickname_updated) {
         const nickname = cleanNickname(payload.nickname);
@@ -807,8 +907,15 @@ if (listen) {
         else state.nicknames.delete(payload.device_id);
       }
       if (name === "mesh://neighbor-offline") {
-        markInterruptedTransfers("连接中断");
-        if (state.session?.role === "leaf") setStatus("连接暂时中断，正在后台重连…");
+        if (state.session?.role === "leaf") {
+          state.session.status = "unreachable";
+          renderConversation();
+          setStatus("连接暂时中断，草稿已保留，正在后台重连…");
+        }
+      }
+      if (name === "mesh://neighbor-online" && state.session?.role === "leaf") {
+        state.session.status = "connected";
+        renderConversation();
       }
       if (name === "mesh://member-changed" || name.includes("neighbor")) refreshMembers();
       if (name === "mesh://update-progress") {

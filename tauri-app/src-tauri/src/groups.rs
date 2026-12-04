@@ -37,6 +37,7 @@ pub(crate) struct GroupSnapshot {
     pub(crate) local_ip: Option<String>,
     pub(crate) availability: GroupAvailability,
     pub(crate) last_error: Option<String>,
+    pub(crate) last_error_at_ms: Option<u64>,
 }
 
 impl From<&PersistedGroup> for GroupSnapshot {
@@ -51,6 +52,7 @@ impl From<&PersistedGroup> for GroupSnapshot {
             local_ip: group.local_ip.clone(),
             availability: group.status,
             last_error: group.last_error.clone(),
+            last_error_at_ms: group.last_error_at_ms,
         }
     }
 }
@@ -58,10 +60,15 @@ impl From<&PersistedGroup> for GroupSnapshot {
 #[derive(Clone)]
 pub(crate) struct GroupRuntime {
     group_id: GroupId,
+    group_name: Arc<str>,
     session: Session,
 }
 
 impl GroupRuntime {
+    pub(crate) fn group_name(&self) -> &str {
+        &self.group_name
+    }
+
     pub(crate) fn group_id(&self) -> GroupId {
         self.group_id
     }
@@ -198,6 +205,7 @@ impl Groups {
             local_ip: None,
             status: GroupAvailability::Unreachable,
             last_error: None,
+            last_error_at_ms: None,
         };
         self.establish_and_commit(group, existing.is_some()).await
     }
@@ -222,6 +230,7 @@ impl Groups {
             local_ip: request.local_ip.map(|ip| ip.to_string()),
             status: GroupAvailability::Unreachable,
             last_error: None,
+            last_error_at_ms: None,
         };
         self.establish_and_commit(group, existing.is_some()).await
     }
@@ -380,12 +389,14 @@ impl Groups {
         };
         group.status = GroupAvailability::Connected;
         group.last_error = None;
+        group.last_error_at_ms = None;
         if let Err(error) = self.inner.store.upsert(group.clone()).await {
             established.session.destroy().await;
             return Err(error);
         }
         let runtime = GroupRuntime {
             group_id: group.group_id,
+            group_name: Arc::from(group.group_name.as_str()),
             session: established.session,
         };
         self.install_runtime(runtime).await;
@@ -734,6 +745,7 @@ mod tests {
             local_ip: None,
             status: GroupAvailability::Connected,
             last_error: None,
+            last_error_at_ms: None,
         };
         groups.inner.store.upsert(group.clone()).await.unwrap();
         assert!(groups.retry(group.group_id).await.is_err());
@@ -763,6 +775,7 @@ mod tests {
             local_ip: None,
             status: GroupAvailability::Unreachable,
             last_error: Some("offline".to_string()),
+            last_error_at_ms: None,
         };
         groups.inner.store.upsert(group.clone()).await.unwrap();
         let (first, second) =
@@ -788,6 +801,7 @@ mod tests {
             local_ip: None,
             status: GroupAvailability::Connected,
             last_error: None,
+            last_error_at_ms: None,
         };
         groups.inner.store.upsert(group.clone()).await.unwrap();
 

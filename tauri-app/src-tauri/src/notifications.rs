@@ -51,9 +51,7 @@ pub(crate) fn notify_when_hidden(
         .state::<NotificationSettings>()
         .enabled
         .load(Ordering::Relaxed)
-        || app
-            .get_webview_window("main")
-            .is_some_and(|window| window.is_visible().unwrap_or(false))
+        || crate::tray::main_window_visible(app)
     {
         return;
     }

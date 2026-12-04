@@ -86,16 +86,42 @@ async fn emit_event(
             neighbor_id,
             message,
         } => {
+            // Relaying another device's private message must not create a local
+            // conversation, receive its attachment, or display a notification.
+            let target = match &message {
+                Message::Text { header, .. }
+                | Message::FileChunk { header, .. }
+                | Message::FileResumeRequest { header, .. }
+                | Message::UpdatePackage { header, .. } => Some(&header.target),
+                _ => None,
+            };
+            if matches!(target, Some(MessageTarget::Device { device_id }) if *device_id != session.device_id())
+            {
+                return;
+            }
             emit_message_side_events(
                 app,
-                group_id,
+                runtime,
+                neighbor_id,
                 received_files,
                 received_update_packages,
                 &message,
             )
             .await;
-            if let Message::FileResumeRequest { payload, .. } = &message {
-                let _ = resend_saved_chunks(app, session, group_id, sent_files, payload).await;
+            if let Message::FileResumeRequest { payload, .. } = &message
+                && let Err(error) =
+                    resend_saved_chunks(app, session, group_id, sent_files, payload).await
+            {
+                let _ = app.emit(
+                    "mesh://desktop-error",
+                    crate::views::DesktopError {
+                        operation: "回应文件续传请求失败",
+                        error: format!(
+                            "群组：{}\n文件：{}\n{error}",
+                            group_id.0, payload.file_id.0
+                        ),
+                    },
+                );
             }
             let _ = app.emit(
                 "mesh://message-received",
@@ -135,10 +161,11 @@ pub(crate) async fn resend_saved_chunks(
     let resent_chunks = messages.len();
 
     for mut message in messages {
-        let progress = if let Message::FileChunk { payload, .. } = &mut message {
+        let progress = if let Message::FileChunk { header, payload } = &mut message {
             payload.sender_nickname = sent.sender_nickname.clone();
             Some(TransferProgressEvent {
                 group_id: id(group_id.0),
+                neighbor_id: None,
                 file_id: id(payload.file_id.0),
                 file_name: Some(payload.file_name.clone()),
                 sender_nickname: payload.sender_nickname.clone(),
@@ -155,7 +182,7 @@ pub(crate) async fn resend_saved_chunks(
                 path: None,
                 error: None,
                 from: None,
-                target_device_id: None,
+                target_device_id: target_device_id(header),
             })
         } else {
             None
@@ -171,11 +198,13 @@ pub(crate) async fn resend_saved_chunks(
 
 async fn emit_message_side_events(
     app: &AppHandle,
-    group_id: GroupId,
+    runtime: &GroupRuntime,
+    neighbor_id: lan_mesh_core::NeighborId,
     received_files: &ReceivedFiles,
     received_update_packages: &ReceivedUpdatePackages,
     message: &Message,
 ) {
+    let group_id = runtime.group_id();
     match message {
         Message::MemberChanged { payload, .. } => {
             let _ = app.emit(
@@ -202,12 +231,18 @@ async fn emit_message_side_events(
                 )
             };
             event.group_id = id(group_id.0);
+            event.neighbor_id = Some(neighbor(neighbor_id));
             event.from = Some(id(header.source_device_id.0));
             event.target_device_id = target_device_id(header);
             if event.status == "done" {
                 notify_when_hidden(
                     app,
-                    "LAN Mesh 文件已接收",
+                    &notification_title(
+                        runtime.group_name(),
+                        header,
+                        payload.sender_nickname.as_deref(),
+                        "文件",
+                    ),
                     &payload.file_name,
                     NotificationTarget::new(id(group_id.0), notification_target_device_id(header)),
                 );
@@ -225,6 +260,8 @@ async fn emit_message_side_events(
                         let _ = app.emit(
                             "mesh://update-package-ready",
                             UpdatePackageReadyEvent {
+                                installable: crate::updates::is_newer_version(&package.version),
+                                current_version: env!("CARGO_PKG_VERSION"),
                                 group_id: id(group_id.0),
                                 file_id: id(payload.file_id.0),
                                 version: package.version,
@@ -252,7 +289,12 @@ async fn emit_message_side_events(
         Message::Text { header, payload } => {
             notify_when_hidden(
                 app,
-                "LAN Mesh 新消息",
+                &notification_title(
+                    runtime.group_name(),
+                    header,
+                    payload.sender_nickname.as_deref(),
+                    "消息",
+                ),
                 &payload.content,
                 NotificationTarget::new(id(group_id.0), notification_target_device_id(header)),
             );
@@ -362,6 +404,7 @@ fn incoming_progress(
 ) -> TransferProgressEvent {
     TransferProgressEvent {
         group_id: String::new(),
+        neighbor_id: None,
         file_id: id(payload.file_id.0),
         file_name: Some(payload.file_name.clone()),
         sender_nickname: payload.sender_nickname.clone(),
@@ -390,6 +433,25 @@ fn target_device_id(header: &MessageHeader) -> Option<String> {
         MessageTarget::Device { device_id } => Some(id(device_id.0)),
         MessageTarget::Broadcast => None,
     }
+}
+
+fn notification_title(
+    group: &str,
+    header: &MessageHeader,
+    nickname: Option<&str>,
+    kind: &str,
+) -> String {
+    let device = id(header.source_device_id.0);
+    let sender = nickname
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&device[..8]);
+    let conversation = if matches!(header.target, MessageTarget::Device { .. }) {
+        "私聊"
+    } else {
+        "群聊"
+    };
+    format!("{group} · {sender} · {conversation}{kind}")
 }
 
 fn notification_target_device_id(header: &MessageHeader) -> Option<String> {
@@ -431,6 +493,10 @@ mod tests {
             timestamp_ms: 0,
         };
         assert_eq!(notification_target_device_id(&base), None);
+        assert_eq!(
+            notification_title("办公室", &base, Some("小李"), "消息"),
+            "办公室 · 小李 · 群聊消息"
+        );
 
         let direct = MessageHeader {
             target: MessageTarget::Device {
@@ -441,6 +507,10 @@ mod tests {
         assert_eq!(
             notification_target_device_id(&direct),
             Some(id(source_device_id.0))
+        );
+        assert_eq!(
+            notification_title("办公室", &direct, None, "文件"),
+            format!("办公室 · {} · 私聊文件", &id(source_device_id.0)[..8])
         );
     }
 

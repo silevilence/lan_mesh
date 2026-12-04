@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LAN Mesh",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "identifier": "dev.lanmesh.desktop",
   "build": {
     "beforeDevCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-dist.ps1",
@@ -40,7 +40,7 @@
         "https://github.com/silevilence/lan_mesh/releases/latest/download/latest.json"
       ],
       "windows": {
-        "installMode": "passive"
+        "installMode": "basicUi"
       }
     }
   }

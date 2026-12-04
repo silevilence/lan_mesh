@@ -70,6 +70,7 @@ pub(crate) async fn send_file_from_client(
             "mesh://transfer-progress",
             TransferProgressEvent {
                 group_id: id(runtime.group_id().0),
+                neighbor_id: None,
                 file_id: id(file_id.0),
                 file_name: file_name.clone(),
                 sender_nickname: sender_nickname.clone(),
@@ -82,7 +83,10 @@ pub(crate) async fn send_file_from_client(
                 path: None,
                 error,
                 from: None,
-                target_device_id: None,
+                target_device_id: match &target {
+                    MessageTarget::Device { device_id } => Some(id(device_id.0)),
+                    MessageTarget::Broadcast => None,
+                },
             },
         );
     };

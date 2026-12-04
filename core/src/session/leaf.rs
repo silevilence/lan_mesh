@@ -95,13 +95,7 @@ impl Session {
         self.inner
             .mark_seen(message_header(&message).message_id)
             .await;
-        let (written, result) = tokio::sync::oneshot::channel();
-        sender
-            .send(Outbound {
-                message,
-                written: Some(written),
-            })
-            .map_err(|_| NetworkError::ChannelClosed)?;
+        let result = queue_write(&sender, message)?;
         result.await.map_err(|_| NetworkError::ChannelClosed)?
     }
     pub async fn discover_relays(

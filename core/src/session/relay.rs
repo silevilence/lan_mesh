@@ -123,15 +123,79 @@ impl SessionInner {
         &self,
         message: Message,
     ) -> Result<(), NetworkError> {
-        match message_header(&message).target {
-            MessageTarget::Broadcast => self.flood_message(None, &message).await,
+        let target = message_header(&message).target.clone();
+        let message = next_hop_message(&message).ok_or_else(|| {
+            NetworkError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "消息的转发次数已耗尽",
+            ))
+        })?;
+        match target {
+            MessageTarget::Broadcast => {
+                let writes: Vec<_> = self
+                    .neighbors
+                    .lock()
+                    .await
+                    .values()
+                    .filter_map(|neighbor| queue_write(&neighbor.sender, message.clone()).ok())
+                    .collect();
+                if writes.is_empty() {
+                    return Err(NetworkError::NoConnectedPeers);
+                }
+                let mut sent = false;
+                for write in writes {
+                    sent |= matches!(write.await, Ok(Ok(())));
+                }
+                if sent {
+                    Ok(())
+                } else {
+                    Err(NetworkError::ChannelClosed)
+                }
+            }
             MessageTarget::Device { device_id } if device_id == self.device_id => Ok(()),
             MessageTarget::Device { device_id } => {
-                if !self.forward_direct_message(device_id, &message).await? {
-                    self.start_route_discovery(device_id, DEFAULT_ROUTE_TTL)
-                        .await?;
+                let sender = self.sender_for_device(device_id).await?;
+                queue_write(&sender, message)?
+                    .await
+                    .map_err(|_| NetworkError::ChannelClosed)?
+            }
+        }
+    }
+
+    async fn sender_for_device(
+        &self,
+        device: DeviceId,
+    ) -> Result<mpsc::UnboundedSender<Outbound>, NetworkError> {
+        let mut changes = self.route_changed.subscribe();
+        let mut shutdown = self.shutdown.subscribe();
+        let mut requested = false;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let hop = self
+                .routes
+                .lock()
+                .await
+                .get(&device)
+                .map(|route| route.next_hop);
+            {
+                let neighbors = self.neighbors.lock().await;
+                if neighbors.is_empty() {
+                    return Err(NetworkError::NoConnectedPeers);
                 }
-                Ok(())
+                if let Some(connection) = hop.and_then(|id| neighbors.get(&id)) {
+                    return Ok(connection.sender.clone());
+                }
+            }
+            if !requested {
+                self.start_route_discovery(device, DEFAULT_ROUTE_TTL)
+                    .await?;
+                requested = true;
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|closed| *closed) => return Err(NetworkError::ChannelClosed),
+                _ = time::sleep_until(deadline) => return Err(NetworkError::RouteUnavailable(device)),
+                _ = changes.changed() => {}
             }
         }
     }
@@ -297,6 +361,7 @@ impl SessionInner {
                 path: vec![self.device_id, source, member],
                 updated_at: Instant::now(),
             });
+        let _ = self.route_changed.send(());
     }
 
     pub(super) async fn store_route(
@@ -316,6 +381,7 @@ impl SessionInner {
                 updated_at: Instant::now(),
             },
         );
+        let _ = self.route_changed.send(());
     }
 
     pub(super) async fn remove_routes_for_device(&self, device_id: DeviceId) {

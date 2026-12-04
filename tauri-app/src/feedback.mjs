@@ -29,12 +29,17 @@ export function setStatus(message, dialog) {
   feedback(message, null, dialog);
 }
 
-export function recordIssue(operation, error) {
-  const time = new Date();
+export function recordIssue(operation, error, { key, at = Date.now(), context } = {}) {
+  if (key) {
+    const existing = issues.find((entry) => entry.key === key && entry.at === at && entry.error === error);
+    if (existing) return existing;
+  }
+  const time = at == null ? null : new Date(at);
   const version = byId("title-version").textContent;
   const issue = {
-    label: time.toLocaleTimeString() + " · " + operation,
-    detail: [operation, "时间：" + time.toISOString(), "应用：LAN Mesh " + version, describe(error)].join("\n"),
+    key, at, error,
+    label: (time?.toLocaleTimeString() || "时间未知") + " · " + operation,
+    detail: [operation, "时间：" + (time?.toISOString() || "旧记录未保存发生时间"), "应用：LAN Mesh " + version, context, describe(error)].filter(Boolean).join("\n"),
   };
   issues.unshift(issue);
   issues.length = Math.min(limit, issues.length);
@@ -44,8 +49,8 @@ export function recordIssue(operation, error) {
   return issue;
 }
 
-export function reportError(operation, error, dialog) {
-  const issue = recordIssue(operation, error);
+export function reportError(operation, error, dialog, options) {
+  const issue = recordIssue(operation, error, options);
   feedback(operation, issue, dialog);
   return issue;
 }
@@ -59,8 +64,8 @@ export function issueButton(issue) {
   return button;
 }
 
-export function showIssue(operation, error) {
-  openErrors(recordIssue(operation, error));
+export function showIssue(operation, error, key, at = null) {
+  openErrors(recordIssue(operation, error, key ? { key, at } : undefined));
 }
 
 function openErrors(issue = issues[0]) {

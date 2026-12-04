@@ -5,15 +5,18 @@ import {
   displayName,
   decodeShare,
   encodeShare,
+  groupExitLabel,
   routeLabel,
   syncMemberNicknames,
   visibleMembers,
 } from "./ui-model.mjs";
 
-test("a routed member is described without claiming a direct connection", () => {
+test("a device is direct only when the neighbor identifies itself as that device", () => {
   const member = { device_id: "remote", online: true };
-  const routes = [{ target_device_id: "remote", path: ["relay", "remote"] }];
-  assert.equal(routeLabel(member, routes), "可以联系");
+  const routes = [{ target_device_id: "remote", path: ["self", "remote"], next_hop: "hop" }];
+  assert.equal(routeLabel(member, routes, [{ neighbor_id: "hop", device_id: "remote" }]), "直接连接");
+  assert.equal(routeLabel(member, routes, [{ neighbor_id: "hop", device_id: "relay" }]), "经中继连接");
+  assert.equal(routeLabel(member, routes, [{ neighbor_id: "hop", device_id: null }]), "路径待确认");
 });
 
 test("an online member supersedes its stale offline row after reconnect", () => {
@@ -22,6 +25,8 @@ test("an online member supersedes its stale offline row after reconnect", () => 
     { device_id: "new-id", nickname: "虚拟云", online: true },
   ];
   assert.deepEqual(visibleMembers(members), [members[1]]);
+  assert.deepEqual(visibleMembers(members, new Map([["old-id", []]])), members);
+  assert.deepEqual(visibleMembers(members, new Map(), new Set(["old-id"])), members);
 });
 
 test("the local member can use its synchronized nickname when settings are empty", () => {
@@ -72,6 +77,7 @@ test("both invitation copy buttons produce usable input, including Chinese group
 
 test("the group exit label describes the effect on this device for each role", () => {
   const group = { type: "group" };
-  assert.equal(conversationPresentation({ role: "relay" }, group).leaveLabel, "停止本机群组");
+  assert.equal(conversationPresentation({ role: "relay" }, group).leaveLabel, "停止本机中继");
+  assert.equal(groupExitLabel({ role: "relay", status: "unreachable" }), "从本机移除群组");
   assert.equal(conversationPresentation({ role: "leaf" }, group).leaveLabel, "退出群组");
 });

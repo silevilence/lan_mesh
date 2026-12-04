@@ -36,6 +36,8 @@ pub enum NetworkError {
         actual: DeviceRole,
     },
     LeafAlreadyConnected,
+    NoConnectedPeers,
+    RouteUnavailable(DeviceId),
     NeighborMissing(NeighborId),
     ChannelClosed,
 }
@@ -52,6 +54,10 @@ impl fmt::Display for NetworkError {
                 )
             }
             Self::LeafAlreadyConnected => write!(f, "leaf session already has a neighbor"),
+            Self::NoConnectedPeers => write!(f, "没有已连接的设备，请等待成员上线后重试"),
+            Self::RouteUnavailable(device) => {
+                write!(f, "暂时联系不到设备 {}，请等对方上线后重试", device.0)
+            }
             Self::NeighborMissing(id) => write!(f, "neighbor not found: {}", id.0),
             Self::ChannelClosed => write!(f, "connection writer is closed"),
         }
@@ -65,6 +71,8 @@ impl std::error::Error for NetworkError {
             Self::Frame(err) => Some(err),
             Self::WrongRole { .. }
             | Self::LeafAlreadyConnected
+            | Self::NoConnectedPeers
+            | Self::RouteUnavailable(_)
             | Self::NeighborMissing(_)
             | Self::ChannelClosed => None,
         }
@@ -123,6 +131,7 @@ pub enum SessionEvent {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NeighborSnapshot {
     pub neighbor_id: NeighborId,
+    pub device_id: Option<DeviceId>,
     pub peer_addr: SocketAddr,
     pub last_active_elapsed: Duration,
 }
@@ -167,6 +176,8 @@ struct SessionInner {
     seen_messages: Mutex<HashMap<MessageId, Instant>>,
     #[cfg(all(feature = "relay", not(target_os = "android")))]
     routes: Mutex<HashMap<DeviceId, RouteEntry>>,
+    #[cfg(all(feature = "relay", not(target_os = "android")))]
+    route_changed: tokio::sync::watch::Sender<()>,
     #[cfg(all(feature = "relay", not(target_os = "android")))]
     reverse_routes: Mutex<HashMap<MessageId, ReverseRouteEntry>>,
     members: Mutex<HashMap<DeviceId, MemberEntry>>,
@@ -272,6 +283,8 @@ impl Session {
                 seen_messages: Mutex::new(HashMap::new()),
                 #[cfg(all(feature = "relay", not(target_os = "android")))]
                 routes: Mutex::new(HashMap::new()),
+                #[cfg(all(feature = "relay", not(target_os = "android")))]
+                route_changed: tokio::sync::watch::channel(()).0,
                 #[cfg(all(feature = "relay", not(target_os = "android")))]
                 reverse_routes: Mutex::new(HashMap::new()),
                 members: Mutex::new(members),
@@ -468,6 +481,7 @@ impl Session {
         for (neighbor_id, neighbor) in neighbors.iter() {
             snapshots.push(NeighborSnapshot {
                 neighbor_id: *neighbor_id,
+                device_id: neighbor.device_id,
                 peer_addr: neighbor.peer_addr,
                 last_active_elapsed: neighbor.last_active.lock().await.elapsed(),
             });

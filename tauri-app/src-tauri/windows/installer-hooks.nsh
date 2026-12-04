@@ -25,6 +25,16 @@ Var LanMeshHadStartMenuShortcut
 
 !macro NSIS_HOOK_POSTINSTALL
   ${If} $UpdateMode = 1
+    ; Older clients pass /P /R. Show the finish page so the user can
+    ; choose whether to launch the updated application.
+    ${If} $PassiveMode = 1
+      Push $R0
+      ${GetOptions} $CMDLINE "/R" $R0
+      ${IfNot} ${Errors}
+        StrCpy $PassiveMode 0
+      ${EndIf}
+      Pop $R0
+    ${EndIf}
     ${If} $LanMeshHadDesktopShortcut = 1
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
       CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"

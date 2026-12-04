@@ -31,6 +31,7 @@ pub(crate) struct SavedGroupView {
     pub(crate) local_ip: Option<String>,
     pub(crate) status: &'static str,
     pub(crate) last_error: Option<String>,
+    pub(crate) last_error_at_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +54,7 @@ pub(crate) struct MemberView {
 #[derive(Serialize)]
 pub(crate) struct NeighborView {
     pub(crate) neighbor_id: String,
+    pub(crate) device_id: Option<String>,
     pub(crate) peer_addr: String,
     pub(crate) last_active_ms: u64,
 }
@@ -114,6 +116,7 @@ pub(crate) struct MemberEvent {
 #[derive(Clone, Serialize)]
 pub(crate) struct TransferProgressEvent {
     pub(crate) group_id: String,
+    pub(crate) neighbor_id: Option<String>,
     pub(crate) file_id: String,
     pub(crate) file_name: Option<String>,
     pub(crate) sender_nickname: Option<String>,
@@ -131,6 +134,8 @@ pub(crate) struct TransferProgressEvent {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct UpdatePackageReadyEvent {
+    pub(crate) installable: bool,
+    pub(crate) current_version: &'static str,
     pub(crate) group_id: String,
     pub(crate) file_id: String,
     pub(crate) version: String,
@@ -152,6 +157,7 @@ pub(crate) fn saved_group_view(group: GroupSnapshot) -> SavedGroupView {
             GroupAvailability::Unreachable => "unreachable",
         },
         last_error: group.last_error,
+        last_error_at_ms: group.last_error_at_ms,
     }
 }
 

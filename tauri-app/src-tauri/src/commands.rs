@@ -365,6 +365,7 @@ pub(crate) async fn get_connection_status(
         .await
         .into_iter()
         .map(|item| NeighborView {
+            device_id: item.device_id.map(|device| id(device.0)),
             neighbor_id: crate::ids::neighbor(item.neighbor_id),
             peer_addr: item.peer_addr.to_string(),
             last_active_ms: duration_ms(item.last_active_elapsed),
@@ -474,11 +475,8 @@ pub(crate) async fn save_temp_file(file_name: String, bytes: Vec<u8>) -> Result<
     let path = std::env::temp_dir()
         .join("LAN Mesh")
         .join("pasted")
-        .join(format!(
-            "{}-{}",
-            uuid::Uuid::new_v4(),
-            safe_file_name(&file_name)
-        ));
+        .join(uuid::Uuid::new_v4().to_string())
+        .join(safe_file_name(&file_name));
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -571,5 +569,24 @@ fn safe_file_name(value: &str) -> String {
         "pasted-file".to_string()
     } else {
         name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")
+    }
+}
+
+#[cfg(test)]
+mod pasted_file_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn staging_same_named_files_preserves_their_names_and_contents() {
+        let name = "会议资料.txt";
+        let first = PathBuf::from(save_temp_file(name.into(), vec![1]).await.unwrap());
+        let second = PathBuf::from(save_temp_file(name.into(), vec![2]).await.unwrap());
+        assert_ne!(first.parent(), second.parent());
+        for (path, content) in [(first, vec![1]), (second, vec![2])] {
+            assert_eq!(path.file_name().unwrap().to_str(), Some(name));
+            assert_eq!(tokio::fs::read(&path).await.unwrap(), content);
+            tokio::fs::remove_file(&path).await.unwrap();
+            tokio::fs::remove_dir(path.parent().unwrap()).await.unwrap();
+        }
     }
 }

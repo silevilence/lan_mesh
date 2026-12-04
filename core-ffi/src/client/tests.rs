@@ -63,8 +63,112 @@ async fn leaf_joins_announced_group_and_sends_to_its_only_relay() {
                 break;
             }
         }
+        check_upload_cancellation(&client, &mut socket, peer).await;
         client.close().await;
     })
     .await
     .unwrap();
+}
+
+async fn check_upload_cancellation(
+    client: &Client,
+    socket: &mut tokio::net::TcpStream,
+    peer: DeviceId,
+) {
+    let cache = tempfile::tempdir().unwrap();
+    let path = cache.path().join("picked");
+    tokio::fs::write(&path, vec![0u8; lan_mesh::FILE_CHUNK_SIZE * 3])
+        .await
+        .unwrap();
+    let staging = FileId::new();
+    assert!(client.uploads.stop(staging));
+    assert!(
+        client
+            .send_file(Some(peer), path.clone(), "staged.bin".into(), staging)
+            .await
+            .is_err()
+    );
+    assert!(path.exists());
+
+    let interrupted = FileId::new();
+    let uploads = client.uploads.clone();
+    let stop_after_progress: EventSink = Arc::new(move |_| {
+        assert!(uploads.stop(interrupted));
+        Ok(())
+    });
+    assert!(
+        client
+            .uploads
+            .send(
+                &client.session,
+                &stop_after_progress,
+                Some(peer),
+                &path,
+                "partial.bin".into(),
+                interrupted
+            )
+            .await
+            .is_err()
+    );
+    client
+        .uploads
+        .resend(
+            &client.session,
+            peer,
+            lan_mesh::FileResumeRequestPayload {
+                file_id: interrupted,
+                missing_chunks: vec![1],
+            },
+        )
+        .await
+        .unwrap();
+
+    let other = FileId::new();
+    tokio::fs::write(&path, b"other file").await.unwrap();
+    client
+        .send_file(Some(peer), path, "other.txt".into(), other)
+        .await
+        .unwrap();
+    assert!(!client.uploads.stop(other));
+    let mut chunks = vec![];
+    loop {
+        if let Message::FileChunk { payload, .. } = read_message_frame(socket).await.unwrap() {
+            if payload.file_id == other {
+                break;
+            }
+            chunks.push((payload.file_id, payload.chunk_index));
+        }
+    }
+    assert_eq!(chunks, vec![(interrupted, 0)]);
+    let offline = Session::leaf(DeviceId::new(), GroupId::new());
+    let failed = FileId::new();
+    let source = cache.path().join("offline");
+    tokio::fs::write(&source, b"offline file").await.unwrap();
+    assert!(
+        client
+            .uploads
+            .send(
+                &offline,
+                &client.emit,
+                Some(peer),
+                &source,
+                "offline.bin".into(),
+                failed
+            )
+            .await
+            .is_err()
+    );
+    assert!(client.uploads.stop(failed));
+    client
+        .uploads
+        .resend(
+            &offline,
+            peer,
+            lan_mesh::FileResumeRequestPayload {
+                file_id: failed,
+                missing_chunks: vec![0],
+            },
+        )
+        .await
+        .unwrap();
 }

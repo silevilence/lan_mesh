@@ -29,18 +29,24 @@ def frontend():
 
 
 BRIDGE = """
-const group = {group_id:"g", device_id:"self", group_name:"项目讨论", role:"relay", status:"connected"};
-const members = [{device_id:"peer", online:true, nickname:"同事"}];
+window.group = {group_id:"g", device_id:"self", group_name:"项目讨论", role:"relay", status:"connected"};
+window.members = [{device_id:"peer", online:true, nickname:"同事"}];
+window.saved = [group];
+window.calls = [];
+window.errors = {};
 const handlers = {};
 window.emit = (name, data) => handlers[name]({payload:{group_id:"g", ...data}});
 window.message = (content, at) => emit("message-received", {message:{type:"text",
   header:{source_device_id:"peer", timestamp_ms:at}, payload:{content}}});
 window.__TAURI__ = {
   event: {listen: (name, fn) => {handlers[name.slice(7)] = fn}},
-  core: {invoke: async (name) => {
+  core: {invoke: async (name, args) => {
+    calls.push([name, args]);
+    if (errors[name]) throw errors[name];
     switch (name) {
-      case "list_saved_groups": return [group];
-      case "activate_saved_group": return group;
+      case "list_saved_groups": return structuredClone(saved);
+      case "retry_saved_group":
+      case "activate_saved_group": return structuredClone(saved.find(g => g.group_id === args.groupId));
       case "get_members": return members.slice();
       case "get_connection_status": return {routes:[]};
       case "list_network_interfaces": return [];
@@ -59,12 +65,104 @@ def rectangles(page, selectors):
     return {s: page.locator(s).bounding_box() for s in selectors}
 
 
+def exercise_recovery(page):
+    click = page.click
+    page.evaluate("""() => {
+      members[0].online = false;
+      members[1].nickname = members[0].nickname;
+      emit("message-received", {message:{type:"text", header:{
+        source_device_id:"peer", target:{kind:"device",device_id:"self"}}, payload:{content:"原设备的私聊"}}});
+      emit("member-changed",{});
+    }""")
+    click("[data-panel=members]")
+    original = page.locator("#member-list .contact").filter(has_text="(peer)")
+    expect(original).to_contain_text("未读单聊")
+    original.click()
+    expect(page.locator("#messages")).to_contain_text("原设备的私聊")
+    page.evaluate("errors.send_direct_text = '暂时联系不到设备 peer，请等对方上线后重试'")
+    page.fill("#message-input", "回应原设备")
+    page.press("#message-input", "Control+Enter")
+    expect(page.locator("#message-input")).to_have_value("回应原设备")
+    expect(page.locator("#messages")).to_contain_text("暂时联系不到对方")
+    page.evaluate("delete errors.send_direct_text")
+    click("#messages button:has-text('重新发送')")
+    assert page.evaluate("calls.filter(c => c[0]==='send_direct_text').at(-1)[1].targetDeviceId") == "peer"
+
+    page.evaluate("""() => {
+      saved.push({...group, group_id:'b', group_name:'后台群', role:'leaf'});
+      emit('groups-changed',{});
+      for (const group_id of ['g','b']) emit('transfer-progress', {
+        group_id,file_id:'x',file_name:'断线验收.pdf',from:'peer',direction:'incoming',
+        neighbor_id:'hop',status:'running',chunk_index:0,chunk_count:2,total_size:20
+      });
+      emit('neighbor-offline',{neighbor_id:'other'});
+      emit('neighbor-offline',{group_id:'b',neighbor_id:'hop'});
+    }""")
+    click("[data-panel=files]")
+    row = page.locator("#transfers .transfer-row").filter(has_text="断线验收.pdf")
+    expect(row.get_by_text("续传", exact=True)).to_be_hidden()
+    click("[data-panel=groups]")
+    page.locator("#session-list .contact").filter(has_text="后台群").click()
+    expect(page.locator("#peer-title")).to_have_text("后台群")
+    click("[data-panel=files]")
+    expect(row).to_contain_text("来自")
+    expect(row).to_contain_text("上次传输的连接已断开")
+    page.evaluate("errors.request_file_resume = '暂时不可达'")
+    row.get_by_text("续传", exact=True).click()
+    expect(row).to_contain_text("传输中断")
+    page.evaluate("delete errors.request_file_resume")
+    row.get_by_text("续传", exact=True).click()
+    expect(row).to_contain_text("等待分片")
+    assert page.evaluate("calls.filter(c=>c[0]==='request_file_resume').at(-1)[1].missingChunks") == [1]
+    page.fill("#message-input", "断线草稿")
+    page.evaluate("() => {saved[1].status='unreachable'; emit('neighbor-offline',{group_id:'b',neighbor_id:'hop'}); emit('groups-changed',{});}")
+    expect(page.locator("#send-text button[type=submit]")).to_be_disabled()
+    expect(page.locator("#peer-subtitle")).to_contain_text("重连后可发送")
+    page.evaluate("() => {saved[1].status='connected'; emit('neighbor-online',{group_id:'b',neighbor_id:'new'}); emit('groups-changed',{});}")
+    expect(page.locator("#send-text button[type=submit]")).to_be_enabled()
+    expect(page.locator("#message-input")).to_have_value("断线草稿")
+    page.evaluate("""() => {
+      for (const [file_id, from] of [['aa','peer'],['bb','aaa']]) emit('transfer-progress',{
+        group_id:'b',file_id,from,direction:'incoming',target_device_id:'self',status:'done',
+        chunk_count:1,chunk_index:0,total_size:10,file_name:'同名.pdf',path:file_id+'/同名.pdf'
+      });
+      window.confirm = message => { window.lastConfirm = message; return false; };
+    }""")
+    copies = page.locator("#transfers .transfer-row").filter(has_text="同名.pdf")
+    expect(copies.nth(0)).to_contain_text("peer")
+    expect(copies.nth(1)).to_contain_text("aaa")
+    copies.nth(1).get_by_text("另存为", exact=True).click()
+    assert page.evaluate("calls.filter(c=>c[0]==='save_file_as').at(-1)[1].path") == "bb/同名.pdf"
+    click("#chat-options")
+    click("#leave-button")
+    assert "1 个接收文件未另存" in page.evaluate("lastConfirm")
+    assert "退出群组" in page.evaluate("lastConfirm")
+    assert "1 个会话有未发送的草稿" in page.evaluate("lastConfirm")
+    click("#review-group")
+    expect(page.locator("#message-input")).to_have_value("断线草稿")
+    click("[data-panel=groups]")
+    page.locator("#session-list .contact-row").filter(has_text="项目讨论").locator(".row-options").click()
+    expect(page.locator("#leave-button")).to_have_text("停止本机中继")
+    click("#leave-button")
+    assert "依赖本机的成员可能断线" in page.evaluate("lastConfirm")
+    assert not page.evaluate("calls.some(c=>['close_session','delete_saved_group'].includes(c[0]))")
+    click("#close-options")
+    print("960px: original DM recipient, reconnect draft, per-link transfer recovery, duplicate names and exit consequences")
+
+
 def exercise(page, width):
     click = page.click
     narrow = width <= 680
+    name = "设计评审 · 周五项目二组" if width == 320 else "项目讨论"
+    if width == 320:
+        page.evaluate("(name) => { group.group_name = name; emit('groups-changed', {}); }", name)
     # Opening a saved conversation enters the chat pane at either breakpoint.
     click("#session-list .contact")
-    expect(page.locator("#peer-title")).to_have_text("项目讨论")
+    expect(page.locator("#peer-title")).to_have_text(name)
+    if width == 320:
+        assert page.locator("#peer-title").evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(page.locator("#send-text button[type=submit]")).to_have_attribute("aria-describedby", "send-hint")
+    expect(page.locator("#send-text button[type=submit]")).to_have_attribute("title", "Ctrl+Enter 发送，Enter 换行。")
     field = page.locator("#message-input")
     field.fill("还在写的草稿")
     field.evaluate("e => e.setSelectionRange(2, 4)")
@@ -175,6 +273,8 @@ if __name__ == "__main__":
             page.add_init_script(BRIDGE)
             page.goto(url)
             exercise(page, width)
+            if width == 960:
+                exercise_recovery(page)
             assert not failures, failures
             page.close()
         browser.close()

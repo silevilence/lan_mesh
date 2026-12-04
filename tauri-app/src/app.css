@@ -174,6 +174,8 @@ input::placeholder, textarea::placeholder { color: #617185; font-weight: 400; }
 .settings-actions { justify-content: start; }
 .updates { border-top: 1px solid var(--line); padding-top: 12px; }
 .updates .row { margin-top: 8px; }
+#retained-package-status { margin-top: 8px; overflow-wrap: anywhere; }
+#update-notes { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 37dvh; }
 .check-row { display: flex; align-items: start; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; }
 .check-row input { width: 18px; height: 18px; margin: 2px 0; accent-color: var(--accent); }
 .toggle-copy { display: grid; gap: 2px; }
@@ -199,6 +201,24 @@ dialog:has(.dialog-feedback) > .modal { overflow: auto; overscroll-behavior: con
 .dialog-feedback button { flex: none; }
 .no-issues label, .no-issues #copy-error { display: none; }
 @media (max-width: 760px) { #send-hint { display: none; } #send-hint + button { margin-left: auto; } }
+.transfer-row > small { white-space: pre-line; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  #chat-pane.chat { grid-template-rows: auto minmax(0,1fr) auto; }
+  #chat-pane .chat-header {
+    display: grid; grid-template-columns: auto minmax(0,1fr);
+    padding: 6px 8px; gap: 4px 8px;
+  }
+  .chat-header .chat-title { grid-column: 1 / -1; grid-row: 1; }
+  .chat-title #peer-title { white-space: normal; overflow-wrap: anywhere; }
+  .chat-header .chat-actions { justify-self: end; }
+}
+@media (max-width: 760px) {
+  .composer-tools { position: relative; }
+  .composer-tools:has(button[type=submit]:focus-visible) #send-hint {
+    display: block; position: absolute; right: 0; bottom: 100%; padding: 4px 8px;
+    border: 1px solid var(--line); background: white; color: var(--ink);
+  }
+}
 @media (max-width: 680px) {
   .topbar { height: 72px; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: 40px 18px; row-gap: 0; padding: 5px 10px; }
   .brand h1 { font-size: 16px; }

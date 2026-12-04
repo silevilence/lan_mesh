@@ -8,26 +8,36 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 use tempfile::TempDir;
+use tokio::sync::watch;
 
 #[derive(Clone)]
 struct Upload {
     name: String,
+    nickname: String,
     peer: Option<DeviceId>,
     path: PathBuf,
+    stop: watch::Sender<bool>,
+}
+
+enum UploadState {
+    Sending(Upload),
+    Retained(Upload),
+    Interrupted(Upload),
+    Stopped,
 }
 
 pub(crate) struct Uploads {
-    files: Mutex<HashMap<FileId, Upload>>,
+    files: Mutex<HashMap<FileId, UploadState>>,
     directory: Arc<TempDir>,
     group: GroupId,
-    nickname: String,
+    nickname: Arc<RwLock<String>>,
 }
 
 impl Uploads {
-    pub fn new(directory: Arc<TempDir>, group: GroupId, nickname: String) -> Self {
+    pub fn new(directory: Arc<TempDir>, group: GroupId, nickname: Arc<RwLock<String>>) -> Self {
         Self {
             files: Mutex::default(),
             directory,
@@ -50,7 +60,7 @@ impl Uploads {
             FileChunkReader::open(&file.path, id, self.group, leaf.device_id(), target, 8)
                 .await?
                 .with_file_name(file.name.clone())
-                .with_sender_nickname(Some(self.nickname.clone())),
+                .with_sender_nickname(Some(file.nickname.clone())),
         )
     }
 
@@ -63,27 +73,89 @@ impl Uploads {
         name: String,
         id: FileId,
     ) -> Result<()> {
+        let (stop, mut stopped) = watch::channel(false);
         let file = Upload {
             name,
+            nickname: self.nickname.read().unwrap().clone(),
             peer,
             path: self.directory.path().join(format!("out-{}", id.0)),
+            stop,
         };
+        {
+            let mut files = self.files.lock().unwrap();
+            if files.contains_key(&id) {
+                return Err("文件已停止发送或已发送".into());
+            }
+            files.insert(id, UploadState::Sending(file.clone()));
+        }
         // The Kotlin picker hands over its private staging file. Keep it for in-session resume.
-        tokio::fs::rename(staged, &file.path).await?;
-        let mut reader = self.reader(leaf, &file, id, peer).await?;
-        self.files.lock().unwrap().insert(id, file);
-        let mut sent = 0u64;
-        let mut last = 0;
-        while let Some(message) = reader.next_message().await? {
-            leaf.write_leaf_message(message).await?;
-            sent += 1;
-            let percent = sent * 100 / u64::from(reader.chunk_count());
-            if percent != last {
-                emit(json!({"type":"sent","id":id,"percent":percent}))?;
-                last = percent;
+        if let Err(err) = tokio::fs::rename(staged, &file.path).await {
+            let mut files = self.files.lock().unwrap();
+            if matches!(files.get(&id), Some(UploadState::Sending(_))) {
+                files.remove(&id);
+            }
+            return Err(err.into());
+        }
+        let write = async {
+            let mut reader = self.reader(leaf, &file, id, peer).await?;
+            let mut sent = 0u64;
+            let mut last = 0;
+            while let Some(message) = reader.next_message().await? {
+                if *file.stop.borrow() {
+                    return Err("已停止发送".into());
+                }
+                leaf.write_leaf_message(message).await?;
+                sent += 1;
+                let percent = sent * 100 / u64::from(reader.chunk_count());
+                if percent != last {
+                    emit(json!({"type":"sent","id":id,"percent":percent}))?;
+                    last = percent;
+                }
+            }
+            Ok(())
+        };
+        let result = tokio::select! {
+            biased;
+            _ = stopped.wait_for(|value| *value) => Err("已停止发送".into()),
+            result = write => result,
+        };
+        {
+            let mut files = self.files.lock().unwrap();
+            if matches!(files.get(&id), Some(UploadState::Sending(_))) {
+                files.insert(
+                    id,
+                    if result.is_ok() {
+                        UploadState::Retained(file)
+                    } else {
+                        UploadState::Interrupted(file)
+                    },
+                );
+                return result;
             }
         }
-        Ok(())
+        let _ = tokio::fs::remove_file(file.path).await;
+        Err("已停止发送".into())
+    }
+
+    pub fn stop(&self, id: FileId) -> bool {
+        let mut files = self.files.lock().unwrap();
+        match files.get(&id) {
+            Some(UploadState::Retained(_)) => return false,
+            Some(UploadState::Interrupted(file)) => {
+                file.stop.send_replace(true);
+                let path = file.path.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::fs::remove_file(path).await;
+                });
+            }
+            Some(UploadState::Sending(file)) => {
+                file.stop.send_replace(true);
+            }
+            _ => {}
+        }
+        // Cancellation can arrive while Kotlin is still copying a picked document.
+        files.insert(id, UploadState::Stopped);
+        true
     }
 
     pub async fn resend(
@@ -92,20 +164,30 @@ impl Uploads {
         requester: DeviceId,
         request: FileResumeRequestPayload,
     ) -> Result<()> {
-        let Some(file) = self.files.lock().unwrap().get(&request.file_id).cloned() else {
-            return Ok(());
+        let file = match self.files.lock().unwrap().get(&request.file_id) {
+            Some(
+                UploadState::Sending(file)
+                | UploadState::Retained(file)
+                | UploadState::Interrupted(file),
+            ) => file.clone(),
+            _ => return Ok(()),
         };
         if file.peer.is_some_and(|peer| peer != requester) {
             return Ok(());
         }
-        let mut reader = self
-            .reader(leaf, &file, request.file_id, Some(requester))
-            .await?;
-        for index in request.missing_chunks {
-            leaf.write_leaf_message(reader.message_at(index).await?)
-                .await?;
+        let mut stopped = file.stop.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopped.wait_for(|value| *value) => Ok(()),
+            result = async {
+                let mut reader = self.reader(leaf, &file, request.file_id, Some(requester)).await?;
+                for index in request.missing_chunks {
+                    if *file.stop.borrow() { break; }
+                    leaf.write_leaf_message(reader.message_at(index).await?).await?;
+                }
+                Ok(())
+            } => result,
         }
-        Ok(())
     }
 }
 

@@ -138,7 +138,7 @@ Refs: ROADMAP OPDS 书源服务构建与分发
   - `groups.rs`:群组 lifecycle deep module,统一拥有创建/加入/恢复/重试/移除、按群组串行、runtime registry、事件任务、可用性与后台自动重连;对 caller 仅暴露快照和不可变 runtime handle。
   - `persistence.rs`:`groups` module 的内部 JSON 持久化 implementation(app_local_data_dir 下 `groups.json`),其他 module 不直接访问。
   - `notifications.rs`:窗口隐藏时的新消息 Windows 桌面通知,点击通知打开主界面。
-  - `tray.rs`:托盘图标与菜单、关闭/最小化驻留托盘、主窗口显示/隐藏。
+  - `tray.rs`:托盘图标与菜单、关闭窗口时按设置驻留托盘、主窗口显示/隐藏；最小化保留任务栏入口。
   - `state.rs`:`AppState` 持有 `Groups` handle 与 `SentFiles`/`ReceivedFiles`/`ReceivedUpdatePackages` 等跨 command 共享状态;不保存后端 active group。
   - `network.rs`:网卡枚举、广播发现目标计算、地址解析、多网卡并行发现的绑定地址计算。
   - `views.rs`:面向前端的序列化视图结构与转换函数。

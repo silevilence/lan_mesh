@@ -7,7 +7,11 @@ use lan_mesh::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
 use tokio::{sync::Mutex, task::JoinHandle};
 
 pub(crate) type EventSink = Arc<dyn Fn(Value) -> Result<()> + Send + Sync>;
@@ -24,7 +28,7 @@ pub(crate) struct OpenGroup {
 pub(crate) struct Client {
     pub session: Session,
     group_id: GroupId,
-    nickname: String,
+    nickname: Arc<RwLock<String>>,
     emit: EventSink,
     events: JoinHandle<()>,
     uploads: Arc<Uploads>,
@@ -38,10 +42,11 @@ impl Client {
                 .prefix("mesh-")
                 .tempdir_in(&options.cache)?,
         );
+        let nickname = Arc::new(RwLock::new(options.nickname.clone()));
         let uploads = Arc::new(Uploads::new(
             directory.clone(),
             options.group_id,
-            options.nickname.clone(),
+            nickname.clone(),
         ));
         let downloads = Arc::new(Mutex::new(Downloads::new(directory)));
         let (session, mut receiver) = Session::leaf_with_inbox(options.device_id, options.group_id);
@@ -119,7 +124,7 @@ impl Client {
         Ok(Self {
             session,
             group_id: options.group_id,
-            nickname: options.nickname,
+            nickname,
             emit,
             events,
             uploads,
@@ -146,9 +151,10 @@ impl Client {
         if content.trim().is_empty() {
             return Err("消息不能为空".into());
         }
+        let nickname = self.nickname.read().unwrap().clone();
         let id = self
             .session
-            .write_leaf_text(peer, content, Some(self.nickname.clone()))
+            .write_leaf_text(peer, content, Some(nickname))
             .await?;
         Ok(json!(id))
     }
@@ -166,6 +172,12 @@ impl Client {
         Ok(json!(file_id))
     }
 
+    pub async fn rename(&self, name: String) -> Result<Value> {
+        self.session.announce_nickname(Some(name.clone())).await?;
+        *self.nickname.write().unwrap() = name;
+        Ok(Value::Null)
+    }
+
     pub async fn resume(&self, row: MessageId) -> Result<Value> {
         let requests =
             self.downloads
@@ -176,6 +188,10 @@ impl Client {
             self.session.write_leaf_message(request).await?;
         }
         Ok(Value::Null)
+    }
+
+    pub fn stop_file(&self, id: FileId) -> Value {
+        json!(self.uploads.stop(id))
     }
 
     pub async fn close(&self) {

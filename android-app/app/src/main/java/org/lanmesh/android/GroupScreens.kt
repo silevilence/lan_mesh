@@ -29,7 +29,7 @@ import java.util.UUID
 
 @Composable
 internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySettings: () -> Unit,
-    requestNotifications: () -> Unit) {
+    notificationsEnabled: Boolean, notificationSettings: () -> Unit, requestNotifications: () -> Unit) {
     val groups by service.groups.collectAsStateWithLifecycle()
     val network by service.network.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf("home") }
@@ -45,7 +45,10 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
             Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()
                 .widthIn(max = 720.dp).padding(horizontal = 20.dp)) {
                 when {
-                    page == "join" -> JoinScreen(service, back) { relay, nickname ->
+                    page == "join" -> JoinScreen(service, groups, back, { id ->
+                        selected = id.toString()
+                        page = "group"
+                    }) { relay, nickname ->
                         selected = service.join(relay, nickname).toString()
                         page = "group"
                         requestNotifications()
@@ -67,7 +70,10 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                             }
                         } else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(groups.values.toList(), key = { it.config.groupId.toString() }) { item ->
-                                FilledTonalCard(item.config.name, item.config.address, status(item)) {
+                                val sources = item.unread.keys.joinToString("、") { item.conversationName(it) }
+                                val detail = listOfNotNull(item.config.address, sources.takeIf { it.isNotEmpty() }?.let { "未读：$it" },
+                                    item.connectionIssue).joinToString("\n")
+                                FilledTonalCard(item.config.name, detail, status(item)) {
                                     selected = item.config.groupId.toString()
                                     page = "group"
                                 }
@@ -76,7 +82,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(network, style = MaterialTheme.typography.labelLarge)
-                            if (batteryRestricted) BatterySettings(batterySettings)
+                            ConnectionSettings(batteryRestricted, batterySettings, notificationsEnabled, notificationSettings)
                         }
                     }
                 }
@@ -91,7 +97,7 @@ private fun FilledTonalCard(title: String, detail: String, state: String, select
         ListItem(modifier = Modifier.clickable(onClick = select),
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             leadingContent = { Initial(title) }, headlineContent = { Text(title, maxLines = 2) },
-            supportingContent = { Text(detail, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = { Text(detail, maxLines = 3, overflow = TextOverflow.Ellipsis) },
             trailingContent = { Text(state, style = MaterialTheme.typography.labelMedium) })
     }
 }
@@ -105,7 +111,15 @@ internal fun Initial(name: String) {
     }
 }
 
-internal fun status(group: GroupView) = if (group.online) "已连接" else "等待连接"
+internal fun status(group: GroupView) = when {
+    group.online -> "已连接"
+    group.connectionIssue != null -> "连接遇到问题"
+    group.previouslyConnected -> "正在重连"
+    else -> "正在连接"
+}
+
+internal fun GroupView.conversationName(peer: UUID?): String = if (peer == null) "群聊" else
+    members.find { it.id == peer }?.name ?: messages.lastOrNull { it.peer == peer && !it.own }?.sender ?: peer.toString().take(8)
 
 @Composable
 internal fun ScreenTitle(text: String, back: () -> Unit, action: @Composable () -> Unit = {}) {
@@ -118,11 +132,14 @@ internal fun ScreenTitle(text: String, back: () -> Unit, action: @Composable () 
 }
 
 @Composable
-private fun JoinScreen(service: MeshService, back: () -> Unit, join: (FoundRelay, String) -> Unit) {
+private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back: () -> Unit,
+    open: (UUID) -> Unit, join: (FoundRelay, String) -> Unit) {
     var manual by rememberSaveable { mutableStateOf(false) }
     var host by rememberSaveable { mutableStateOf("") }
     var port by rememberSaveable { mutableStateOf("") }
     var nickname by rememberSaveable { mutableStateOf(Build.MODEL) }
+    var alias by rememberSaveable { mutableStateOf("") }
+    var addressError by remember { mutableStateOf<String?>(null) }
     var relays by remember { mutableStateOf(emptyList<FoundRelay>()) }
     var scanning by remember { mutableStateOf(false) }
     var joining by remember { mutableStateOf(false) }
@@ -149,18 +166,38 @@ private fun JoinScreen(service: MeshService, back: () -> Unit, join: (FoundRelay
         OutlinedTextField(nickname, { nickname = it }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("我的昵称") })
         if (manual) {
-            OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("中继 IP 地址") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-            OutlinedTextField(port, { port = it }, Modifier.fillMaxWidth(), singleLine = true,
+            val needsPort = !host.contains("lanmesh:", true) && !host.contains("]:") && host.count { it == ':' } != 1
+            val portError = needsPort && addressError?.contains("端口范围") == true
+            OutlinedTextField(host, { host = it; addressError = null; error = null }, Modifier.fillMaxWidth(),
+                label = { Text("群组地址或分享码") }, placeholder = { Text("192.168.1.8:7000") },
+                supportingText = { Text(addressError?.takeUnless { portError } ?: "可粘贴 Windows 的完整邀请、分享码或 IP:端口") },
+                isError = addressError != null && !portError, maxLines = 3)
+            if (needsPort) OutlinedTextField(port, { port = it; addressError = null }, Modifier.fillMaxWidth(), singleLine = true,
+                isError = portError, supportingText = if (portError) ({ Text(addressError.orEmpty()) }) else null,
                 label = { Text("TCP 端口") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            Button(enabled = !joining && host.isNotBlank() && port.isNotBlank() && nickname.isNotBlank(), onClick = {
+            OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("本机群名（可选）") })
+            Button(enabled = !joining && host.isNotBlank() && nickname.isNotBlank(), onClick = {
+                val invite = try { joinAddress(host, port) } catch (e: IllegalArgumentException) {
+                    addressError = e.message
+                    return@Button
+                }
                 joining = true
                 error = null
                 scope.launch {
                     try {
-                        val address = relayAddress(host, port)
-                        val group = MeshSession.probe(address)
-                        join(FoundRelay(group, service.groups.value[group]?.config?.name ?: address, address), nickname.trim())
+                        var lastError: Exception? = null
+                        val relay = invite.addresses.firstNotNullOfOrNull { address ->
+                            try {
+                                val group = MeshSession.probe(address)
+                                require(invite.group == null || group == invite.group) { "此地址对应其他群组，请索取新邀请。" }
+                                val name = alias.trim().ifBlank { groups[group]?.config?.name ?: invite.name
+                                    ?: relays.find { it.group == group }?.name ?: "群组 ${group.toString().take(8)}" }
+                                FoundRelay(group, name, address)
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { lastError = e; null }
+                        } ?: throw lastError ?: IllegalArgumentException("邀请中没有可用地址")
+                        join(relay, nickname.trim())
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = "加入失败：${e.localizedMessage}" }
                     finally { joining = false }
@@ -173,10 +210,13 @@ private fun JoinScreen(service: MeshService, back: () -> Unit, join: (FoundRelay
                 TextButton(enabled = !scanning, onClick = { scan++ }) { Text("刷新") }
             }
             if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if (relays.isEmpty() && error == null) Text("未发现群组。可用中继的 IP 地址和端口手动加入。")
+            else if (relays.isEmpty() && error == null) Text("未发现群组。请连接同一局域网，或请建群人在 Windows 的“邀请成员”中复制邀请或群组地址，再点“手动加入”。")
             for (relay in relays) {
-                FilledTonalCard(relay.name, relay.address, "加入") {
-                    if (nickname.isBlank()) error = "请输入昵称" else join(relay, nickname.trim())
+                val saved = groups[relay.group]
+                FilledTonalCard(saved?.config?.name ?: relay.name, relay.address, if (saved == null) "加入" else "已加入") {
+                    if (saved != null && saved.config.address == relay.address) open(relay.group)
+                    else if (saved != null) join(relay.copy(name = saved.config.name), saved.config.nickname)
+                    else if (nickname.isBlank()) error = "请输入昵称" else join(relay, nickname.trim())
                 }
             }
         }
@@ -190,30 +230,70 @@ private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit
     var confirm by remember { mutableStateOf(false) }
     var members by rememberSaveable { mutableStateOf(false) }
     var direct by rememberSaveable { mutableStateOf<String?>(null) }
+    var edit by remember { mutableStateOf(false) }
+    var unreadMenu by remember { mutableStateOf(false) }
     val peer = direct?.let(UUID::fromString)
     BackHandler(enabled = peer != null) { direct = null }
     if (peer != null) {
-        ScreenTitle(group.members.find { it.id == peer }?.name ?: peer.toString().take(8), { direct = null })
-        Text("私聊 · ${group.config.name} · ${status(group)}", style = MaterialTheme.typography.labelLarge)
+        ScreenTitle(group.conversationName(peer), { direct = null })
+        val peerOnline = group.members.any { it.id == peer && it.online }
+        Text("私聊 · ${group.config.name} · ${if (!group.online) "群组已断开" else if (peerOnline) "对方在线" else "对方离线，可先写草稿"}",
+            style = MaterialTheme.typography.labelLarge)
+        ConnectionFeedback(group, service)
         key(peer) { ChatPane(service, group, peer) }
         return
     }
     ScreenTitle(group.config.name, back) {
+        TextButton(onClick = { edit = true }) { Text("群设置") }
         TextButton(onClick = { confirm = true }) { Text("退出群组") }
     }
     Text("${status(group)} · $network · ${group.config.address}", style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    group.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    ConnectionFeedback(group, service)
+    if (group.unread.isNotEmpty()) Box {
+        TextButton(onClick = { unreadMenu = true }) { Text("查看未读消息（${group.unread.values.sum()}）") }
+        DropdownMenu(expanded = unreadMenu, onDismissRequest = { unreadMenu = false }) {
+            group.unread.forEach { (id, count) ->
+                DropdownMenuItem(text = { Text("${group.conversationName(id)} · $count 条未读") }, onClick = {
+                    unreadMenu = false
+                    members = false
+                    direct = id?.toString()
+                })
+            }
+        }
+    }
     TabRow(selectedTabIndex = if (members) 1 else 0) {
         Tab(!members, onClick = { members = false }, text = { Text("群聊") })
         Tab(members, onClick = { members = true }, text = { Text("成员") })
     }
     if (members) MemberList(group) { direct = it.id.toString() }
     else ChatPane(service, group, null)
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("退出此群组？") },
-        text = { Text("将断开连接并移除本机保存的群组身份。") },
+    if (edit) {
+        var name by rememberSaveable { mutableStateOf(group.config.name) }
+        var nickname by rememberSaveable { mutableStateOf(group.config.nickname) }
+        AlertDialog(onDismissRequest = { edit = false }, title = { Text("群组设置") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("本机群名") }, singleLine = true)
+                OutlinedTextField(nickname, { nickname = it }, label = { Text("我的昵称") }, singleLine = true)
+            } }, confirmButton = { TextButton(enabled = name.isNotBlank() && nickname.isNotBlank(), onClick = {
+                service.updateGroup(group.config.groupId, name, nickname)
+                edit = false
+            }) { Text("保存") } }, dismissButton = { TextButton(onClick = { edit = false }) { Text("取消") } })
+    }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("退出“${group.config.name}”？") },
+        text = { Text("退出后会移除本机的群组身份、聊天记录和未另存的文件。请先另存需要保留的文件。") },
         confirmButton = { TextButton(onClick = leave) { Text("退出") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+}
+
+@Composable
+private fun ConnectionFeedback(group: GroupView, service: MeshService) {
+    if (!group.online) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(group.connectionIssue ?: if (group.previouslyConnected) "连接已断开，正在自动重连。" else "正在连接中继…",
+            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { service.retry(group.config.groupId) }) { Text("重试连接") }
+    }
+    group.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
 
 @Composable
@@ -226,7 +306,10 @@ internal fun MemberList(group: GroupView, select: ((Member) -> Unit)? = null) {
                 leadingContent = { Initial(member.name) },
                 headlineContent = { Text(if (me) "${member.name}（我）" else member.name) },
                 supportingContent = { Text(member.id.toString(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingContent = { Text(if (group.online && member.online) "在线" else "离线") })
+                trailingContent = { Column(horizontalAlignment = Alignment.End) {
+                    Text(if (group.online && member.online) "在线" else "离线")
+                    group.unread[member.id]?.let { Text("$it 条未读", color = MaterialTheme.colorScheme.primary) }
+                } })
         }
     }
 }

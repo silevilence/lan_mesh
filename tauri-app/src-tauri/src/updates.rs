@@ -282,9 +282,9 @@ fn safe_file_name(value: &str) -> String {
 }
 
 pub(crate) fn is_newer_version(version: &str) -> bool {
-    let received = semver::Version::parse(version.trim_start_matches('v'));
+    let received = semver::Version::parse(version.strip_prefix(['v', 'V']).unwrap_or(version));
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION"));
-    matches!((received, current), (Ok(received), Ok(current)) if received > current)
+    matches!((received, current), (Ok(received), Ok(current)) if received.cmp_precedence(&current).is_gt())
 }
 
 pub(crate) async fn share_retained_update_package(
@@ -327,9 +327,6 @@ pub(crate) async fn share_retained_update_package(
                 failed_groups.push(id(group_id.0));
             }
         }
-    }
-    if shared.is_empty() {
-        return Err(errors.join("\n"));
     }
     Ok(ShareUpdatePackagesResponse {
         shared,
@@ -427,7 +424,9 @@ mod tests {
         let newer = format!("{}.{}.{}", current.major, current.minor, current.patch + 1);
 
         assert!(is_newer_version(&newer));
+        assert!(is_newer_version(&format!("V{newer}")));
         assert!(!is_newer_version(&current.to_string()));
+        assert!(!is_newer_version(&format!("{current}+rebuilt")));
         assert!(!is_newer_version("not-a-version"));
     }
 
