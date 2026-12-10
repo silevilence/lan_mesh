@@ -14,6 +14,7 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -64,6 +65,19 @@ class InteropTest {
     }
     private fun foundMessage(group: UUID, text: String) =
         service.groups.value[group]?.messages?.any { it.text == text } == true
+    private fun checkRemoteName(group: GroupConfig, expected: String) = runBlocking {
+        val observer = MeshSession.open(group.copy(deviceId = UUID.randomUUID(), nickname = "Observer"),
+            context.attachmentCache()) { }
+        try {
+            observer.connectOnce(group.address)
+            kotlinx.coroutines.withTimeout(10_000) {
+                while (observer.members().none { it.id == group.deviceId && it.name == expected && it.online }) {
+                    kotlinx.coroutines.delay(100)
+                }
+            }
+        } finally { observer.close() }
+    }
+
     private fun launch() {
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -73,6 +87,8 @@ class InteropTest {
     @Test fun windowsRelayAndAndroidClient() {
         // Network toggling is restricted to the dedicated emulator run.
         assumeTrue(args.getString("isolatedEmulator") == "yes" && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        device.executeShellCommand("pm grant ${context.packageName} android.permission.ACCESS_COARSE_LOCATION")
+        device.executeShellCommand("pm grant ${context.packageName} android.permission.ACCESS_FINE_LOCATION")
         val portA = requireNotNull(args.getString("portA"))
         val groupA = UUID.fromString(args.getString("groupA"))
         val groupB = UUID.fromString(args.getString("groupB"))
@@ -230,6 +246,14 @@ class InteropTest {
                     it.notification.extras.getCharSequence("android.text").toString().contains("2 / 2")
                 }
             }
+            val betaConfig = service.groups.value.getValue(groupB).config
+            instrumentation.runOnMainSync { service.updateGroup(groupB, betaConfig.name, "127.0.0.1:1") }
+            waitFor("Beta offline") { service.groups.value[groupB]?.online == false }
+            instrumentation.runOnMainSync { service.setNickname("Mesh-Global") }
+            checkRemoteName(service.groups.value.getValue(groupA).config, "Mesh-Global")
+            instrumentation.runOnMainSync { service.updateGroup(groupB, betaConfig.name, betaConfig.address) }
+            waitFor("Beta restored after rename") { service.groups.value[groupB]?.online == true }
+            checkRemoteName(betaConfig, "Mesh-Global")
             send("mesh-test-background")
             device.pressHome()
             waitFor("background receive") { foundMessage(groupB, "Peer-Beta/mesh-test-background") }
@@ -287,6 +311,15 @@ class InteropTest {
         try {
             waitFor("both sessions restored") { service.groups.value.values.count { it.online } == 2 }
             assertEquals(identities, service.groups.value.mapValues { it.value.config.deviceId })
+            val third = UUID.fromString(requireNotNull(args.getString("groupC")))
+            val thirdRelay = FoundRelay(third, "Gamma", "10.0.2.2:${requireNotNull(args.getString("portC"))}")
+            instrumentation.runOnMainSync { service.join(thirdRelay) }
+            waitFor("new group inherits profile after restart") {
+                val view = service.groups.value[third]
+                view?.online == true && view.config.nickname == "Mesh-Global"
+            }
+            checkRemoteName(service.groups.value.getValue(third).config, "Mesh-Global")
+            instrumentation.runOnMainSync { service.leave(third) }
             val beta = UUID.fromString(args.getString("groupB"))
             val original = service.groups.value.getValue(beta).config
             instrumentation.runOnMainSync {
@@ -320,6 +353,7 @@ class InteropTest {
             }
             val saves = context.getSharedPreferences("mesh_sessions", Context.MODE_PRIVATE)
             assertEquals("[]", saves.getString("groups", ""))
+            tap("设置")
             if (device.hasObject(By.text("后台连接设置"))) {
                 tap("后台连接设置")
                 tap("系统电池设置")

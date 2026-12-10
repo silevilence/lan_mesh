@@ -71,7 +71,8 @@ internal fun validateUpdateIdentity(packageName: String, code: Long, version: St
     require(matchingSigners) { "安装包签名不符" }
 }
 
-internal class OfficialUpdates(private val context: Context, private val scope: CoroutineScope) {
+internal class OfficialUpdates(private val context: Context, private val scope: CoroutineScope,
+    private val openStream: (String) -> java.io.InputStream = ::openOfficialStream) {
     private val prefs = context.getSharedPreferences("official_updates", Context.MODE_PRIVATE)
     @Suppress("DEPRECATION")
     private val installed = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -89,7 +90,7 @@ internal class OfficialUpdates(private val context: Context, private val scope: 
         state.value = state.value.copy(message = "正在检查版本…", busy = true, prompt = false)
         scope.launch {
             try {
-                val raw = withContext(Dispatchers.IO) { fetch(FEED) { it.bufferedReader().readText() } }
+                val raw = withContext(Dispatchers.IO) { openStream(FEED).use { it.bufferedReader().readText() } }
                 val release = AndroidRelease.parse(raw).takeIf { it.code > installed.code }
                 prefs.edit().putString("release", raw.takeIf { release != null }).apply()
                 state.value = UpdateView(if (release == null) "已是最新版本" else "发现新版本", release = release,
@@ -113,7 +114,7 @@ internal class OfficialUpdates(private val context: Context, private val scope: 
                     if (apk.isFile && runCatching { verifyUpdate(context, apk, release) }.isSuccess) return@withContext apk
                     val part = File.createTempFile("download-", ".apk", dir)
                     try {
-                        fetch(release.url) { input ->
+                        openStream(release.url).use { input ->
                             part.outputStream().use { out ->
                                 val buffer = ByteArray(64 * 1024)
                                 var total = 0L
@@ -162,10 +163,10 @@ internal class OfficialUpdates(private val context: Context, private val scope: 
         } catch (e: Exception) { state.value = state.value.copy(message = "无法打开系统安装程序：${e.localizedMessage}") }
     }
 
-    private fun <T> fetch(url: String, read: (java.io.InputStream) -> T): T {
-        val connection = URL(url).openConnection() as HttpsURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 15_000
-        return try { connection.inputStream.use(read) } finally { connection.disconnect() }
-    }
 }
+
+private fun openOfficialStream(url: String): java.io.InputStream =
+    (URL(url).openConnection() as HttpsURLConnection).apply {
+        connectTimeout = 10_000
+        readTimeout = 15_000
+    }.inputStream

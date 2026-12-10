@@ -30,6 +30,8 @@ async fn run() -> Result<()> {
     let b = GroupId::new();
     let (ingress, address_a) = relay(a, "Relay-Alpha").await?;
     let (peer, _) = relay(a, "Peer-Alpha").await?;
+    let c = GroupId::new();
+    let (gamma, address_c) = relay(c, "Peer-Gamma").await?;
     let (beta, address_b) = relay(b, "Peer-Beta").await?;
     peer.connect(address_a, None).await?;
     for (session, addr, name) in [(&ingress, address_a, "Alpha"), (&beta, address_b, "Beta")] {
@@ -44,12 +46,13 @@ async fn run() -> Result<()> {
             .await?;
     }
     let details = json!({"portA":address_a.port(),"portB":address_b.port(),
-        "groupA":a,"groupB":b,"peerA":peer.device_id(),"peerB":beta.device_id()});
+        "groupC":c,"portC":address_c.port(),"groupA":a,"groupB":b,"peerA":peer.device_id(),"peerB":beta.device_id()});
     tokio::fs::write(dir.join("relay.json"), details.to_string()).await?;
     println!("{details}");
     tokio::try_join!(
         serve(&dir, a, "Peer-Alpha", peer),
-        serve(&dir, b, "Peer-Beta", beta)
+        serve(&dir, b, "Peer-Beta", beta),
+        serve(&dir, c, "Peer-Gamma", gamma)
     )?;
     Ok(())
 }

@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Binder
 import android.os.IBinder
 import kotlinx.coroutines.*
@@ -54,7 +57,10 @@ class MeshService : Service() {
     private var reading: Pair<UUID, UUID?>? = null
     private lateinit var monitor: MeshNetwork
     private var route = NetworkRoute(null, "网络已断开", null)
-    internal fun refreshNetwork() = monitor.refresh()
+    internal fun refreshNetwork() {
+        if (foreground) showForeground(fromActivity = true)
+        monitor.refresh()
+    }
     private val currentNetwork = MutableStateFlow("正在获取网络状态")
     internal val network = currentNetwork.asStateFlow()
 
@@ -90,23 +96,26 @@ class MeshService : Service() {
                 delay(60 * 60 * 1000L)
             }
         }
-        monitor = MeshNetwork(this) { next ->
-            route = next
-            currentNetwork.value = next.transport
-            for (runtime in runtimes.values) {
-                runtime.backoff = 1_000
-                schedule(runtime)
-            }
-        }
+        monitor = MeshNetwork(this, ::networkChanged)
         monitor.start()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "群组连接", NotificationManager.IMPORTANCE_LOW)
         )
     }
 
+    internal fun networkChanged(next: NetworkRoute) {
+        if (route == next) return
+        route = next
+        currentNetwork.value = next.transport
+        for (runtime in runtimes.values) {
+            runtime.backoff = 1_000
+            schedule(runtime)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // The launcher requests foreground startup only from a visible activity.
-        startForeground(NOTICE, notification())
+        showForeground(fromActivity = intent != null)
         foreground = true
         for (saved in savedGroups()) {
             val config = saved.copy(nickname = profile.value.name ?: saved.nickname)
@@ -452,6 +461,27 @@ class MeshService : Service() {
         runtime.retryJob?.cancel()
         runtime.membersJob?.cancel()
         transition(id) { runtime.session?.close() }
+    }
+
+    private fun showForeground(fromActivity: Boolean) {
+        val notice = notification()
+        if (Build.VERSION.SDK_INT < 29) {
+            startForeground(NOTICE, notice)
+            return
+        }
+        val connected = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        val mayReadWifi = fromActivity &&
+            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
+            getSystemService(android.location.LocationManager::class.java).isLocationEnabled
+        if (mayReadWifi) {
+            try {
+                startForeground(NOTICE, notice, connected or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                return
+            } catch (_: SecurityException) {
+                // The activity can leave the foreground between requesting and starting the service.
+            }
+        }
+        startForeground(NOTICE, notice, connected)
     }
 
     private fun notification(): Notification {

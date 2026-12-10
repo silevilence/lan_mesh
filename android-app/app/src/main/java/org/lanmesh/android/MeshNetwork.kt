@@ -82,7 +82,7 @@ internal class MeshNetwork(context: Context, private val changed: (NetworkRoute)
         val ssid = if (transport == "Wi-Fi" && app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
             == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             app.getSystemService(WifiManager::class.java)?.connectionInfo?.ssid
-                ?.removeSurrounding("\"")?.takeUnless { it.isBlank() || it == WifiManager.UNKNOWN_SSID }
+                ?.removeSurrounding("\"")?.takeUnless { it.isBlank() || it == "<unknown ssid>" }
         } else null
         val current = NetworkRoute(network?.networkHandle, transport, ssid?.let { "wifi:$it" })
         if (current != route) {
