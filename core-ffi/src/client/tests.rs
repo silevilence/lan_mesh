@@ -21,7 +21,6 @@ async fn leaf_joins_announced_group_and_sends_to_its_only_relay() {
         OpenGroup {
             group_id: group,
             device_id: local,
-            address,
             cache: std::env::temp_dir(),
             nickname: "Android".into(),
         },
@@ -33,6 +32,10 @@ async fn leaf_joins_announced_group_and_sends_to_its_only_relay() {
     .await
     .unwrap();
     timeout(Duration::from_secs(5), async {
+        let connect = tokio::spawn({
+            let session = client.session.clone();
+            async move { session.connect_leaf_once(address).await }
+        });
         let (mut socket, _) = listener.accept().await.unwrap();
         let timestamp_ms = now_timestamp_ms();
         let heartbeat = Message::Heartbeat {
@@ -51,6 +54,7 @@ async fn leaf_joins_announced_group_and_sends_to_its_only_relay() {
             },
         };
         write_message_frame(&mut socket, &heartbeat).await.unwrap();
+        connect.await.unwrap().unwrap();
         while events.recv().await.unwrap()["type"] != "connection" {}
         client.send_text(Some(peer), "hello".into()).await.unwrap();
         loop {

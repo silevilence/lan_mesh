@@ -23,15 +23,18 @@ internal fun interface MeshListener {
 }
 
 internal data class GroupConfig(
-    val groupId: UUID, val deviceId: UUID, val address: String, val name: String, val nickname: String
+    val groupId: UUID, val deviceId: UUID, val address: String, val name: String, val nickname: String,
+    val networks: Set<String> = emptySet()
 ) {
     fun json() = JSONObject().put("group_id", groupId.toString()).put("device_id", deviceId.toString())
-        .put("address", address).put("name", name).put("nickname", nickname)
+        .put("address", address).put("name", name).put("nickname", nickname).put("networks", JSONArray(networks.toList()))
 
     companion object {
         fun from(json: JSONObject) = GroupConfig(UUID.fromString(json.getString("group_id")),
             UUID.fromString(json.getString("device_id")), json.getString("address"),
-            json.getString("name"), json.getString("nickname"))
+            json.getString("name"), json.getString("nickname"), json.optJSONArray("networks")?.let { rows ->
+                List(rows.length()) { rows.getString(it) }.toSet()
+            }.orEmpty())
     }
 }
 
@@ -64,12 +67,12 @@ internal class MeshSession private constructor(private val handle: Long) {
         Native.call(handle, request("stop_file").put("file_id", id.toString()).toString()).toBooleanStrict()
     }
 
-    suspend fun reconnect() = withContext(Dispatchers.IO) { Native.call(handle, request("reconnect").toString()); Unit }
+    suspend fun disconnect() = withContext(Dispatchers.IO) { Native.call(handle, request("disconnect").toString()); Unit }
     suspend fun rename(name: String) = withContext(Dispatchers.IO) {
         Native.call(handle, request("rename").put("name", name).toString()); Unit
     }
-    suspend fun follow(address: String) = withContext(Dispatchers.IO) {
-        Native.call(handle, request("follow").put("address", address).toString()); Unit
+    suspend fun connectOnce(address: String) = withContext(Dispatchers.IO) {
+        Native.call(handle, request("connect_once").put("address", address).toString()); Unit
     }
     suspend fun close() = withContext(Dispatchers.IO) { Native.close(handle) }
 

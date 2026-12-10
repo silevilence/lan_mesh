@@ -58,6 +58,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                             OutlinedTextField(name, { name = it }, label = { Text("我的昵称") }, singleLine = true)
                             Button(enabled = name.isNotBlank() && name.trim() != profile.name,
                                 onClick = { service.setNickname(name) }) { Text("保存昵称") }
+                            NetworkRecognition(service)
                             UpdateSettings(service.updates)
                             ConnectionSettings(batteryRestricted, batterySettings, notificationsEnabled, notificationSettings)
                         }
@@ -130,6 +131,7 @@ internal fun Initial(name: String) {
 
 internal fun status(group: GroupView) = when {
     group.online -> "已连接"
+    group.waitingForNetwork -> "等待已知网络"
     group.connectionIssue != null -> "连接遇到问题"
     group.previouslyConnected -> "正在重连"
     else -> "正在连接"
@@ -179,6 +181,7 @@ private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back:
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        NetworkRecognition(service)
         if (manual) {
             val needsPort = !host.contains("lanmesh:", true) && !host.contains("]:") && host.count { it == ':' } != 1
             val portError = needsPort && addressError?.contains("端口范围") == true
@@ -301,9 +304,9 @@ private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit
 @Composable
 private fun ConnectionFeedback(group: GroupView, service: MeshService) {
     if (!group.online) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(group.connectionIssue ?: if (group.previouslyConnected) "连接已断开，正在自动重连。" else "正在连接中继…",
+        Text(group.connectionIssue ?: if (group.waitingForNetwork) "等待已知网络" else if (group.previouslyConnected) "连接已断开，正在自动重连。" else "正在连接中继…",
             Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { service.retry(group.config.groupId) }) { Text("重试连接") }
+        TextButton(onClick = { service.retry(group.config.groupId) }) { Text("在当前网络连接") }
     }
     group.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }

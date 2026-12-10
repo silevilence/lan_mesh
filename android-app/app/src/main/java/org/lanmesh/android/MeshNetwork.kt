@@ -12,7 +12,10 @@ import android.os.Looper
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal data class NetworkRoute(val handle: Long?, val transport: String, val iface: String?, val addresses: Set<String>)
+internal data class NetworkRoute(val handle: Long?, val transport: String, val identity: String?)
+
+internal fun NetworkRoute.allows(known: Set<String>, manual: Boolean) =
+    handle != null && (manual || (identity != null && identity in known))
 
 internal class MeshNetwork(context: Context, private val changed: (NetworkRoute) -> Unit) {
     private val app = context.applicationContext
@@ -55,7 +58,7 @@ internal class MeshNetwork(context: Context, private val changed: (NetworkRoute)
         refresh()
     }
 
-    private fun refresh() {
+    fun refresh() {
         val default = connectivity.activeNetwork
         val defaultCaps = connectivity.getNetworkCapabilities(default)
         // Wi-Fi without internet can coexist with a cellular default route. Keep VPN defaults intact.
@@ -65,7 +68,6 @@ internal class MeshNetwork(context: Context, private val changed: (NetworkRoute)
         val wanted = preferred?.takeIf { it != default }
         if (bound != wanted && connectivity.bindProcessToNetwork(wanted)) bound = wanted
         val network = bound ?: default
-        val props = network?.let(connectivity::getLinkProperties)
         val caps = connectivity.getNetworkCapabilities(network)
         val transport = when {
             network == null -> "网络已断开"
@@ -75,8 +77,14 @@ internal class MeshNetwork(context: Context, private val changed: (NetworkRoute)
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "移动网络"
             else -> "网络已连接"
         }
-        val current = NetworkRoute(network?.networkHandle, transport, props?.interfaceName,
-            props?.linkAddresses.orEmpty().map { it.toString() }.toSet())
+        // The SSID can be redacted when location access or location services are off.
+        @Suppress("DEPRECATION")
+        val ssid = if (transport == "Wi-Fi" && app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            app.getSystemService(WifiManager::class.java)?.connectionInfo?.ssid
+                ?.removeSurrounding("\"")?.takeUnless { it.isBlank() || it == WifiManager.UNKNOWN_SSID }
+        } else null
+        val current = NetworkRoute(network?.networkHandle, transport, ssid?.let { "wifi:$it" })
         if (current != route) {
             route = current
             changed(current)

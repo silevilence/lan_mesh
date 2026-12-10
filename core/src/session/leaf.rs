@@ -26,6 +26,23 @@ impl Session {
         Ok(group)
     }
 
+    /// Make one group-verified connection. Android schedules retries only on
+    /// networks the user has previously used for this group.
+    pub async fn connect_leaf_once(&self, address: SocketAddr) -> Result<(), NetworkError> {
+        if self.role() != DeviceRole::Leaf {
+            return Err(NetworkError::WrongRole {
+                required: DeviceRole::Leaf,
+                actual: self.role(),
+            });
+        }
+        let (stream, group) = identified_stream(address).await?;
+        if group != self.inner.group_id {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "此中继属于其他群组").into());
+        }
+        self.inner.register_neighbor(stream).await?;
+        Ok(())
+    }
+
     /// Keep this Leaf connected even when the saved relay is initially offline.
     pub async fn follow_relay(&self, peer_addr: SocketAddr) -> Result<(), NetworkError> {
         if self.role() != DeviceRole::Leaf {

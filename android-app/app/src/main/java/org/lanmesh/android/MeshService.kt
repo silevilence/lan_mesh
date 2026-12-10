@@ -24,6 +24,7 @@ internal data class GroupView(
     val messages: List<ChatEntry> = emptyList(),
     val previouslyConnected: Boolean = false,
     val connectionIssue: String? = null,
+    val waitingForNetwork: Boolean = false,
     val unread: Map<UUID?, Int> = emptyMap(),
     val drafts: Map<UUID?, String> = emptyMap()
 )
@@ -32,7 +33,10 @@ private class GroupRuntime(var config: GroupConfig) {
     var session: MeshSession? = null
     var membersJob: Job? = null
     var membersDirty = false
-    var connectionTimer: Job? = null
+    var manualRoute: NetworkRoute? = null
+    var retryJob: Job? = null
+    var ticket = 0L
+    var backoff = 1_000L
     val uploads = mutableMapOf<UUID, Job>()
 }
 
@@ -49,6 +53,8 @@ class MeshService : Service() {
     private var foreground = false
     private var reading: Pair<UUID, UUID?>? = null
     private lateinit var monitor: MeshNetwork
+    private var route = NetworkRoute(null, "网络已断开", null)
+    internal fun refreshNetwork() = monitor.refresh()
     private val currentNetwork = MutableStateFlow("正在获取网络状态")
     internal val network = currentNetwork.asStateFlow()
 
@@ -84,18 +90,12 @@ class MeshService : Service() {
                 delay(60 * 60 * 1000L)
             }
         }
-        monitor = MeshNetwork(this) { route ->
-            currentNetwork.value = route.transport
-            for ((id, runtime) in runtimes) {
-                val session = runtime.session ?: continue
-                change(id) { it.copy(online = false, connectionIssue = null) }
-                watchConnection(runtime)
-                scope.launch {
-                    try { session.reconnect() }
-                    catch (e: Exception) {
-                        if (runtimes[id] === runtime) change(id) { it.copy(connectionIssue = e.localizedMessage) }
-                    }
-                }
+        monitor = MeshNetwork(this) { next ->
+            route = next
+            currentNetwork.value = next.transport
+            for (runtime in runtimes.values) {
+                runtime.backoff = 1_000
+                schedule(runtime)
             }
         }
         monitor.start()
@@ -121,11 +121,12 @@ class MeshService : Service() {
     internal suspend fun discover(): List<FoundRelay> = monitor.discover()
 
     internal fun join(relay: FoundRelay): UUID {
+        monitor.refresh()
         val nickname = checkNotNull(profile.value.name)
         val previous = runtimes[relay.group]
         if (previous == null) {
             val config = GroupConfig(relay.group, UUID.randomUUID(), relay.address, relay.name.ifBlank { relay.address }, nickname)
-            attach(config)
+            attach(config, manual = true)
             persist()
         } else {
             updateGroup(relay.group, relay.name.ifBlank { previous.config.name }, relay.address)
@@ -140,58 +141,61 @@ class MeshService : Service() {
         updateNotification()
     }
 
-    private fun attach(config: GroupConfig) {
+    private fun attach(config: GroupConfig, manual: Boolean = false) {
         val runtime = GroupRuntime(config)
         val id = config.groupId
         runtimes[id] = runtime
         current.value += id to GroupView(config)
-        open(runtime)
+        schedule(runtime, manual)
     }
 
-    private fun open(runtime: GroupRuntime) {
+    private fun schedule(runtime: GroupRuntime, manual: Boolean = false, delayMs: Long = 1_000, failure: String? = null) {
         val id = runtime.config.groupId
-        watchConnection(runtime)
-        transition(id) {
-            if (runtimes[id] !== runtime) return@transition
-            try {
-                if (runtime.session != null) return@transition
-                val session = MeshSession.open(runtime.config, attachmentCache()) { raw ->
-                    scope.launch {
-                        if (runtimes[id] === runtime) event(runtime, JSONObject(raw))
+        if (manual) runtime.manualRoute = route
+        if (runtime.manualRoute != route) runtime.manualRoute = null
+        val requested = runtime.manualRoute != null
+        val ticket = ++runtime.ticket
+        runtime.retryJob?.cancel()
+        if (current.value[id]?.online != false) return
+        val network = route
+        val allowed = network.allows(runtime.config.networks, requested)
+        change(id) { it.copy(waitingForNetwork = !allowed, connectionIssue = failure) }
+        if (!allowed) return
+        runtime.retryJob = scope.launch {
+            delay(if (requested) 0 else delayMs)
+            transition(id) {
+                monitor.refresh()
+                if (runtimes[id] !== runtime || runtime.ticket != ticket || route != network || current.value[id]?.online != false)
+                    return@transition
+                runtime.manualRoute = null
+                try {
+                    val session = runtime.session ?: MeshSession.open(runtime.config, attachmentCache()) { raw ->
+                        scope.launch { if (runtimes[id] === runtime) event(runtime, JSONObject(raw)) }
+                    }.also { runtime.session = it }
+                    if (runtime.ticket != ticket || runtimes[id] !== runtime) return@transition
+                    session.connectOnce(runtime.config.address)
+                    monitor.refresh()
+                    val key = network.identity
+                    if (requested && runtimes[id] === runtime && route == network && runtime.ticket == ticket &&
+                        key != null && key !in runtime.config.networks) {
+                        runtime.config = runtime.config.copy(networks = runtime.config.networks + key)
+                        change(id) { it.copy(config = runtime.config) }
+                        persist()
+                    }
+                } catch (e: Exception) {
+                    if (runtimes[id] === runtime && runtime.ticket == ticket) {
+                        val wait = runtime.backoff
+                        runtime.backoff = (wait * 2).coerceAtMost(60_000L)
+                        schedule(runtime, delayMs = wait, failure = e.localizedMessage ?: "中继暂不可用")
                     }
                 }
-                if (runtimes[id] !== runtime) session.close() else {
-                    runtime.session = session
-                    refreshMembers(runtime)
-                }
-            } catch (e: Exception) {
-                runtime.connectionTimer?.cancel()
-                if (runtimes[id] === runtime) change(id) { it.copy(connectionIssue = e.message ?: "连接失败") }
-            }
-        }
-    }
-
-    private fun watchConnection(runtime: GroupRuntime) {
-        runtime.connectionTimer?.cancel()
-        runtime.connectionTimer = scope.launch {
-            delay(12_000)
-            val id = runtime.config.groupId
-            if (runtimes[id] === runtime && current.value[id]?.online == false) {
-                change(id) { it.copy(connectionIssue = "尚未连上中继。请检查两台设备是否在同一局域网，并确认中继仍在运行。") }
             }
         }
     }
 
     internal fun retry(id: UUID) {
-        val runtime = runtimes[id] ?: return
-        change(id) { it.copy(connectionIssue = null) }
-        val session = runtime.session ?: return open(runtime)
-        watchConnection(runtime)
-        transition(id) {
-            runCatching { session.reconnect() }.onFailure { failure ->
-                if (runtimes[id] === runtime) change(id) { it.copy(connectionIssue = failure.localizedMessage) }
-            }
-        }
+        monitor.refresh()
+        runtimes[id]?.let { schedule(it, manual = true) }
     }
 
     internal fun setNickname(value: String) {
@@ -222,13 +226,13 @@ class MeshService : Service() {
                 val config = runtime.config
                 val next = config.copy(name = name.trim().ifEmpty { config.name },
                     address = address ?: config.address)
-                if (next.address != config.address) runtime.session?.follow(next.address)
+                if (next.address != config.address) runtime.session?.disconnect()
                 if (runtimes[id] !== runtime) return@transition
                 runtime.config = next.copy(nickname = runtime.config.nickname)
                 change(id) { it.copy(config = runtime.config, error = null) }
                 refreshMembers(runtime)
                 persist()
-                if (runtime.session == null) open(runtime)
+                if (address != null && (next.address != config.address || current.value[id]?.online == false)) retry(id)
             } catch (e: Exception) {
                 if (runtimes[id] === runtime) change(id) { it.copy(error = "群组设置未保存：${e.localizedMessage}") }
             }
@@ -253,8 +257,8 @@ class MeshService : Service() {
         when (event.getString("type")) {
             "connection" -> {
                 val online = event.getBoolean("online")
-                change(id) { it.copy(online = online, previouslyConnected = online || it.previouslyConnected, connectionIssue = null) }
-                if (online) runtime.connectionTimer?.cancel() else watchConnection(runtime)
+                change(id) { it.copy(online = online, previouslyConnected = online || it.previouslyConnected, connectionIssue = null, waitingForNetwork = false) }
+                if (online) runtime.backoff = 1_000 else schedule(runtime)
                 refreshMembers(runtime)
                 updateNotification()
             }
@@ -445,7 +449,7 @@ class MeshService : Service() {
         current.value -= id
         runtime.uploads.values.toList().forEach { it.cancel() }
         if (reading?.first == id) reading = null
-        runtime.connectionTimer?.cancel()
+        runtime.retryJob?.cancel()
         runtime.membersJob?.cancel()
         transition(id) { runtime.session?.close() }
     }

@@ -8,7 +8,6 @@ use lan_mesh::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    net::SocketAddr,
     path::PathBuf,
     sync::{Arc, RwLock},
 };
@@ -20,7 +19,6 @@ pub(crate) type EventSink = Arc<dyn Fn(Value) -> Result<()> + Send + Sync>;
 pub(crate) struct OpenGroup {
     group_id: GroupId,
     device_id: DeviceId,
-    address: SocketAddr,
     cache: PathBuf,
     nickname: String,
 }
@@ -120,7 +118,6 @@ impl Client {
         let _ = session
             .announce_nickname(Some(options.nickname.clone()))
             .await;
-        session.follow_relay(options.address).await?;
         Ok(Self {
             session,
             group_id: options.group_id,
