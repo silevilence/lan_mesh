@@ -41,6 +41,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
         else lightColorScheme(primary = Color(0xFF006B61), secondary = Color(0xFF42635D),
             primaryContainer = Color(0xFF9DF2E0), onPrimaryContainer = Color(0xFF003B34))
     MaterialTheme(colorScheme = scheme) {
+        StartupUpdate(service.updates) { page = "settings" }
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()
                 .widthIn(max = 720.dp).padding(horizontal = 20.dp)) {
@@ -57,6 +58,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                             OutlinedTextField(name, { name = it }, label = { Text("我的昵称") }, singleLine = true)
                             Button(enabled = name.isNotBlank() && name.trim() != profile.name,
                                 onClick = { service.setNickname(name) }) { Text("保存昵称") }
+                            UpdateSettings(service.updates)
                             ConnectionSettings(batteryRestricted, batterySettings, notificationsEnabled, notificationSettings)
                         }
                     }

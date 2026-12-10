@@ -52,6 +52,7 @@ class MeshService : Service() {
     private val currentNetwork = MutableStateFlow("正在获取网络状态")
     internal val network = currentNetwork.asStateFlow()
 
+    internal val updates by lazy { OfficialUpdates(applicationContext, scope) }
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
     private fun savedGroups(): List<GroupConfig> {
         val rows = JSONArray(prefs.getString("groups", "[]"))

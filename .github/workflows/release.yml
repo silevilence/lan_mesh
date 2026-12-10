@@ -227,6 +227,17 @@ jobs:
             }
           } | ConvertTo-Json -Depth 5 | Set-Content -Path $latestJsonPath -Encoding utf8
 
+          $apk = Get-Item -LiteralPath "${{ steps.apk.outputs.path }}"
+          $major, $minor, $patch = "${{ steps.validate.outputs.version }}".Split('.')
+          @{
+            version = "${{ steps.validate.outputs.version }}"
+            versionCode = [long]$major * 1000000 + [long]$minor * 1000 + [long]$patch
+            notes = $notes.Trim()
+            url = "https://github.com/${{ github.repository }}/releases/download/${{ steps.validate.outputs.tag }}/$($apk.Name)"
+            size = $apk.Length
+            sha256 = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP/android-latest.json" -Encoding utf8
+
           "asset_name=$assetName" >> $env:GITHUB_OUTPUT
           "asset_path=$assetPath" >> $env:GITHUB_OUTPUT
           "signature_name=$signatureName" >> $env:GITHUB_OUTPUT
@@ -267,6 +278,7 @@ jobs:
               "$env:ASSET_PATH#$env:ASSET_NAME" `
               "$env:SIGNATURE_PATH#$env:SIGNATURE_NAME" `
               "$env:LATEST_JSON_PATH#latest.json" `
+              "$env:RUNNER_TEMP/android-latest.json" `
               "$env:APK_PATH" `
               --clobber
             if ($LASTEXITCODE -eq 0) {
