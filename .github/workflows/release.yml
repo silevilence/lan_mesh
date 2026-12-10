@@ -5,12 +5,18 @@ on:
     tags:
       - "v*"
       - "V*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing version tag to publish"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: true
 
 env:
@@ -23,12 +29,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
 
       - name: Validate tag and app version
         id: validate
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^[vV]\d+\.\d+\.\d+$') {
             "run_release=false" >> $env:GITHUB_OUTPUT
             Write-Host "Skipping non-release tag: $tag"
@@ -123,7 +133,7 @@ jobs:
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
             }
           }
-          $missing = foreach ($package in 'platforms;android-35', 'build-tools;35.0.0', 'ndk;27.2.12479018') {
+          [string[]]$missing = foreach ($package in 'platforms;android-35', 'build-tools;35.0.0', 'ndk;27.2.12479018') {
             if (!(Test-Path (Join-Path $env:ANDROID_HOME ($package.Replace(';', '/') + '/source.properties')))) { $package }
           }
           if ($missing) {
