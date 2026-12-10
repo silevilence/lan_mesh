@@ -25,6 +25,19 @@ function feedback(message, issue, dialog) {
   if (issue) panel.append(issueButton(issue));
 }
 
+export function confirmAction(title, message, action) {
+  const dialog = byId("action-dialog");
+  if (dialog.open) return Promise.resolve(false);
+  byId("action-heading").textContent = title;
+  byId("action-description").textContent = message;
+  byId("action-accept").textContent = action;
+  dialog.returnValue = "cancel";
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "accept"), { once: true });
+    dialog.showModal();
+  });
+}
+
 export function setStatus(message, dialog) {
   feedback(message, null, dialog);
 }
@@ -112,12 +125,19 @@ byId("copy-error").addEventListener("click", async () => {
   }
 });
 for (const dialog of document.querySelectorAll("dialog")) {
-  if (dialog.id === "error-dialog" || dialog.id === "group-options") continue;
+  if (dialog.id === "error-dialog" || dialog.id === "group-options" || dialog.id === "action-dialog") continue;
   const panel = document.createElement("div");
   panel.className = "dialog-feedback";
   panel.setAttribute("role", "status");
   dialog.append(panel);
   dialog.addEventListener("close", () => panel.replaceChildren());
 }
+document.addEventListener("invalid", (event) => {
+  event.preventDefault();
+  const field = event.target;
+  const label = field.getAttribute("aria-label") || field.labels?.[0]?.textContent.trim() || "此项";
+  setStatus(label + "：" + field.validationMessage, field.closest("dialog"));
+  field.focus();
+}, true);
 window.addEventListener("error", (event) => reportError("界面遇到问题", event.error || event.message));
 window.addEventListener("unhandledrejection", (event) => reportError("操作未完成", event.reason));

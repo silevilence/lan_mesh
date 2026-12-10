@@ -1,9 +1,11 @@
+import { createAttachmentCard, setupPreview } from "./attachments.mjs";
 import { $ } from "./dom.mjs";
 import { issueButton } from "./feedback.mjs";
 
 // Message objects belong to a single in-memory conversation. Keep their DOM nodes
 // while that conversation is open so selection, focus and pending clicks survive.
 export function createTimeline({ displayName, saveReceivedFile, installReceivedUpdate }) {
+  const preview = setupPreview(saveReceivedFile);
   const viewport = $("messages");
   const latest = $("latest-message");
   const positions = new WeakMap();
@@ -66,7 +68,8 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
     meta.append(author, time);
     const body = document.createElement("div");
     body.className = "bubble";
-    body.textContent = item.content;
+    const attachment = item.kind === "file" ? createAttachmentCard(body, item, preview) : null;
+    if (!attachment) body.textContent = item.content;
     const status = document.createElement("small");
     node.append(meta, body, status);
     const date = new Date(item.at);
@@ -75,7 +78,7 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
       time.title = date.toLocaleString();
       time.textContent = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     }
-    const row = { node, author, status, action: null, retry: null, issue: null };
+    const row = { node, author, status, attachment, action: null, retry: null, issue: null };
     rows.set(item, row);
     itemsByNode.set(node, item);
     paint(item);
@@ -85,6 +88,7 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
   function paint(item) {
     const row = rows.get(item);
     if (!row) return;
+    row.attachment?.update();
     const name = item.mine ? "我 · " + displayName(item.from) : displayName(item.from);
     if (row.author.textContent !== name) row.author.textContent = name;
     const status = item.kind === "text" && !item.mine ? "" : item.status;

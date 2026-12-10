@@ -255,6 +255,20 @@
       </form>
     </dialog>
 
+    <dialog id="action-dialog" aria-labelledby="action-heading">
+      <form method="dialog" class="modal">
+        <h1 id="action-heading"></h1>
+        <p id="action-description"></p>
+        <div class="row"><button value="cancel" type="submit" class="secondary" autofocus>取消</button><button id="action-accept" value="accept" type="submit"></button></div>
+      </form>
+    </dialog>
+    <dialog id="attachment-preview" aria-labelledby="preview-title">
+      <div class="modal">
+        <div class="modal-head"><h1 id="preview-title"></h1><button id="close-preview" type="button" class="ghost" autofocus>关闭</button></div>
+        <div id="preview-body"></div>
+        <div class="row"><button id="more-preview" type="button" class="secondary" hidden>继续读取</button><button id="save-preview" type="button" class="secondary">另存为</button></div>
+      </div>
+    </dialog>
     <dialog id="error-dialog" aria-labelledby="error-title">
       <div class="modal">
         <div class="modal-head"><h1 id="error-title">问题记录</h1><button id="close-errors" type="button" class="ghost">关闭</button></div>

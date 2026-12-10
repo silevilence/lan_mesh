@@ -108,7 +108,8 @@ impl Uploads {
                 sent += 1;
                 let percent = sent * 100 / u64::from(reader.chunk_count());
                 if percent != last {
-                    emit(json!({"type":"sent","id":id,"percent":percent}))?;
+                    let path = (percent == 100).then_some(&file.path);
+                    emit(json!({"type":"sent","id":id,"percent":percent,"path":path}))?;
                     last = percent;
                 }
             }

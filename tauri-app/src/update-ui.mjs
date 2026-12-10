@@ -1,5 +1,5 @@
 import { $, emptyItem } from "./dom.mjs";
-import { recordIssue, reportError, setStatus } from "./feedback.mjs";
+import { confirmAction, recordIssue, reportError, setStatus } from "./feedback.mjs";
 
 export function setupUpdates({ call, state, formatBytes }) {
   let availableUpdate = null;
@@ -13,7 +13,7 @@ export function setupUpdates({ call, state, formatBytes }) {
       "程序将退出并启动本地安装程序。",
       "文件已通过完整性校验。应用尚未验证发布者签名，请确认你信任发送人和安装包来源。",
     ].join("\n\n");
-    if (!confirm(message)) return;
+    if (!await confirmAction("安装群内更新包", message, "安装更新")) return;
     try {
       await call("install_received_update_package", { fileId: item.file_id });
     } catch (err) {

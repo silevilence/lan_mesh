@@ -4,8 +4,13 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 
 pub(crate) type SentFiles = Arc<Mutex<HashMap<FileId, SentFile>>>;
-pub(crate) type ReceivedFiles = Arc<Mutex<HashMap<FileId, FileAssembler>>>;
+pub(crate) type ReceivedFiles = Arc<Mutex<HashMap<FileId, ReceivingFile>>>;
 pub(crate) type ReceivedUpdatePackages = Arc<Mutex<HashMap<FileId, ReceivedUpdatePackage>>>;
+
+pub(crate) struct ReceivingFile {
+    pub(crate) cache_id: uuid::Uuid,
+    pub(crate) assembler: FileAssembler,
+}
 
 #[derive(Clone)]
 pub(crate) struct ReceivedUpdatePackage {

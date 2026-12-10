@@ -115,6 +115,8 @@ pub(crate) struct MemberEvent {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct TransferProgressEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) preview_id: Option<uuid::Uuid>,
     pub(crate) group_id: String,
     pub(crate) neighbor_id: Option<String>,
     pub(crate) file_id: String,
@@ -163,6 +165,7 @@ pub(crate) fn saved_group_view(group: GroupSnapshot) -> SavedGroupView {
 
 #[derive(Serialize)]
 pub(crate) struct SendFileResponse {
+    pub(crate) preview_id: Option<uuid::Uuid>,
     pub(crate) file_id: String,
     pub(crate) chunk_count: u32,
     pub(crate) total_size: u64,

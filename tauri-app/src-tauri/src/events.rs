@@ -164,6 +164,7 @@ pub(crate) async fn resend_saved_chunks(
         let progress = if let Message::FileChunk { header, payload } = &mut message {
             payload.sender_nickname = sent.sender_nickname.clone();
             Some(TransferProgressEvent {
+                preview_id: None,
                 group_id: id(group_id.0),
                 neighbor_id: None,
                 file_id: id(payload.file_id.0),
@@ -247,6 +248,7 @@ async fn emit_message_side_events(
                     NotificationTarget::new(id(group_id.0), notification_target_device_id(header)),
                 );
                 if let Some(path) = event.path.as_ref().map(PathBuf::from) {
+                    event.preview_id = crate::attachments::register(app, &path);
                     let package = {
                         let mut packages = received_update_packages.lock().await;
                         if let Some(package) = packages.get_mut(&payload.file_id) {
@@ -320,9 +322,13 @@ async fn receive_file_chunk(
     received_files: &ReceivedFiles,
     payload: &FileChunkPayload,
 ) -> TransferProgressEvent {
-    let path = received_file_path(payload);
     let mut files = received_files.lock().await;
     if let std::collections::hash_map::Entry::Vacant(entry) = files.entry(payload.file_id) {
+        let cache_id = uuid::Uuid::new_v4();
+        let path = std::env::temp_dir()
+            .join("LAN Mesh")
+            .join(cache_id.to_string())
+            .join(safe_file_name(&payload.file_name));
         if let Some(parent) = path.parent()
             && let Err(err) = tokio::fs::create_dir_all(parent).await
         {
@@ -338,7 +344,10 @@ async fn receive_file_chunk(
         .await
         {
             Ok(assembler) => {
-                entry.insert(assembler);
+                entry.insert(crate::state::ReceivingFile {
+                    cache_id,
+                    assembler,
+                });
             }
             Err(err) => {
                 return incoming_progress(
@@ -352,7 +361,7 @@ async fn receive_file_chunk(
         }
     }
 
-    let Some(assembler) = files.get_mut(&payload.file_id) else {
+    let Some(file) = files.get_mut(&payload.file_id) else {
         return incoming_progress(
             payload,
             payload.chunk_index + 1,
@@ -361,7 +370,7 @@ async fn receive_file_chunk(
             Some("missing assembler"),
         );
     };
-    match assembler.push_chunk(payload).await {
+    match file.assembler.push_chunk(payload).await {
         Ok(FileAssemblyStatus::Incomplete { missing_chunks }) => incoming_progress(
             payload,
             payload.chunk_count - missing_chunks.len() as u32,
@@ -403,6 +412,7 @@ fn incoming_progress(
     error: Option<impl ToString>,
 ) -> TransferProgressEvent {
     TransferProgressEvent {
+        preview_id: None,
         group_id: String::new(),
         neighbor_id: None,
         file_id: id(payload.file_id.0),
@@ -419,13 +429,6 @@ fn incoming_progress(
         from: None,
         target_device_id: None,
     }
-}
-
-fn received_file_path(payload: &FileChunkPayload) -> PathBuf {
-    std::env::temp_dir()
-        .join("LAN Mesh")
-        .join(id(payload.file_id.0))
-        .join(safe_file_name(&payload.file_name))
 }
 
 fn target_device_id(header: &MessageHeader) -> Option<String> {

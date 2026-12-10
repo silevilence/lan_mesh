@@ -40,7 +40,7 @@ window.message = (content, at) => emit("message-received", {message:{type:"text"
   header:{source_device_id:"peer", timestamp_ms:at}, payload:{content}}});
 window.__TAURI__ = {
   event: {listen: (name, fn) => {handlers[name.slice(7)] = fn}},
-  core: {invoke: async (name, args) => {
+  core: {convertFileSrc: (token) => "/fixture/" + token, invoke: async (name, args) => {
     calls.push([name, args]);
     if (errors[name]) throw errors[name];
     switch (name) {
@@ -142,7 +142,6 @@ def exercise_recovery(page):
         group_id:'b',file_id,from,direction:'incoming',target_device_id:'self',status:'done',
         chunk_count:1,chunk_index:0,total_size:10,file_name:'同名.pdf',path:file_id+'/同名.pdf'
       });
-      window.confirm = message => { window.lastConfirm = message; return false; };
     }""")
     copies = page.locator("#transfers .transfer-row").filter(has_text="同名.pdf")
     expect(copies.nth(0)).to_contain_text("peer")
@@ -151,19 +150,82 @@ def exercise_recovery(page):
     assert page.evaluate("calls.filter(c=>c[0]==='save_file_as').at(-1)[1].path") == "bb/同名.pdf"
     click("#chat-options")
     click("#leave-button")
-    assert "1 个接收文件未另存" in page.evaluate("lastConfirm")
-    assert "退出群组" in page.evaluate("lastConfirm")
-    assert "1 个会话有未发送的草稿" in page.evaluate("lastConfirm")
+    confirmation = page.locator("#action-dialog")
+    expect(confirmation).to_contain_text("1 个接收文件未另存")
+    expect(confirmation).to_contain_text("退出群组")
+    expect(confirmation).to_contain_text("1 个会话有未发送的草稿")
+    confirmation.get_by_text("取消", exact=True).click()
     click("#review-group")
     expect(page.locator("#message-input")).to_have_value("断线草稿")
     click("[data-panel=groups]")
     page.locator("#session-list .contact-row").filter(has_text="项目讨论").locator(".row-options").click()
     expect(page.locator("#leave-button")).to_have_text("停止本机中继")
     click("#leave-button")
-    assert "依赖本机的成员可能断线" in page.evaluate("lastConfirm")
+    expect(confirmation).to_contain_text("依赖本机的成员可能断线")
+    page.keyboard.press("Escape")
     assert not page.evaluate("calls.some(c=>['close_session','delete_saved_group'].includes(c[0]))")
-    click("#close-options")
+    click("#leave-button")
+    click("#action-accept")
+    expect(confirmation).not_to_be_visible()
+    assert page.evaluate("calls.some(c => c[0] === 'delete_saved_group' && c[1].groupId === 'g')")
     print("960px: original DM recipient, reconnect draft, per-link transfer recovery, duplicate names and exit consequences")
+
+
+def exercise_previews(page):
+    page.click("#session-list .contact")
+    data = ("<script>这是纯文本</script>" + "a" * 65536 + "下一页").encode()
+    def serve_text(route):
+        start, end = map(int, route.request.headers["range"][6:].split("-"))
+        route.fulfill(status=206, body=data[start:end + 1], content_type="text/plain")
+    page.route("**/fixture/text", serve_text)
+    page.route("**/fixture/image", lambda r: r.fulfill(
+        path=str(Path(__file__).resolve().parents[1] / "src-tauri/icons/32x32.png"), content_type="image/png"))
+    clip = Path(__file__).resolve().parents[2] / "android-app/app/src/androidTest/assets/preview.mp4"
+    page.route("**/fixture/video", lambda r: r.fulfill(path=str(clip), content_type="video/mp4"))
+    page.evaluate("""size => {
+      for (const [id, name] of [["text","文档.HTML"],["image","截图.PNG"],["video","录像.mp4"],["archive","归档.zip"]]) {
+        emit("transfer-progress",{file_id:id,file_name:name,from:"peer",direction:"incoming",status:"done",
+          chunk_count:1,chunk_index:0,total_size:size,path:"cache/"+name,preview_id:id === "archive" ? null : id});
+      }
+    }""", len(data))
+    cards = page.locator("#messages .attachment-card")
+    expect(cards).to_have_count(4)
+    expect(cards.last).to_contain_text("归档.zip")
+    expect(cards.last.locator("button")).to_have_count(0)
+    page.get_by_role("button", name="查看文本").click()
+    body = page.locator("#preview-body")
+    expect(body).to_contain_text("<script>这是纯文本</script>")
+    page.click("#more-preview")
+    expect(body).to_contain_text("下一页")
+    page.click("#save-preview")
+    assert page.evaluate("calls.filter(c => c[0] === 'save_file_as').at(-1)[1].path") == "cache/文档.HTML"
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="查看图片").click()
+    page.wait_for_function("document.querySelector('#preview-body img')?.naturalWidth === 32")
+    page.click("#close-preview")
+    # A PNG with padding exercises the multi-range path without adding a large fixture.
+    png = (Path(__file__).resolve().parents[1] / "src-tauri/icons/32x32.png").read_bytes()
+    reads = []
+    def serve_large(route):
+        start, end = map(int, route.request.headers["range"][6:].split("-"))
+        reads.append((start, end))
+        route.fulfill(status=206, body=png[start:end + 1].ljust(end - start + 1, b"\x00"), content_type="image/png")
+    page.route("**/fixture/large", serve_large)
+    page.evaluate("""() => emit("transfer-progress", {file_id:"large", file_name:"大图.png", from:"peer",
+      direction:"incoming", status:"done", chunk_count:1, chunk_index:0, total_size:32*1024*1024+1,
+      path:"cache/large", preview_id:"large"})""")
+    cards.filter(has_text="大图.png").get_by_role("button", name="查看图片").click()
+    page.wait_for_function("document.querySelector('#preview-body img')?.naturalWidth === 32")
+    assert len(reads) == 33 and reads[-1] == (32 * 1024 * 1024, 32 * 1024 * 1024)
+    page.click("#close-preview")
+    page.get_by_role("button", name="播放视频").click()
+    page.wait_for_function("document.querySelector('#preview-body video')?.currentTime > 0")
+    page.click("#close-preview")
+    page.route("**/fixture/video", lambda r: r.fulfill(status=404, body=""))
+    page.get_by_role("button", name="播放视频").click()
+    expect(body).to_contain_text("无法预览")
+    page.click("#close-preview")
+    print("Attachment types, paged plain text, image decoding, video playback/fallback and cached save")
 
 
 def exercise(page, width):
@@ -293,4 +355,8 @@ if __name__ == "__main__":
                 exercise_recovery(page)
             assert not failures, failures
             page.close()
+        page = browser.new_page()
+        page.add_init_script(BRIDGE)
+        page.goto(url)
+        exercise_previews(page)
         browser.close()

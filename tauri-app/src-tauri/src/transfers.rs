@@ -59,7 +59,7 @@ pub(crate) async fn send_file_from_client(
     sent_files.lock().await.insert(
         file_id,
         SentFile {
-            path,
+            path: path.clone(),
             target: target.clone(),
             sender_nickname: sender_nickname.clone(),
         },
@@ -69,6 +69,7 @@ pub(crate) async fn send_file_from_client(
         let _ = app.emit(
             "mesh://transfer-progress",
             TransferProgressEvent {
+                preview_id: None,
                 group_id: id(runtime.group_id().0),
                 neighbor_id: None,
                 file_id: id(file_id.0),
@@ -115,6 +116,7 @@ pub(crate) async fn send_file_from_client(
     }
 
     Ok(SendFileResponse {
+        preview_id: crate::attachments::register(app, Path::new(&path)),
         file_id: id(file_id.0),
         chunk_count,
         total_size,

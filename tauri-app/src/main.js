@@ -3,7 +3,7 @@ import { createSidebar } from "./chat-sidebar.mjs";
 import { setupUpdates } from "./update-ui.mjs";
 import { $ } from "./dom.mjs";
 import { setupGroupForms } from "./group-forms.mjs";
-import { showIssue, recordIssue, reportError, setStatus } from "./feedback.mjs";
+import { confirmAction, showIssue, recordIssue, reportError, setStatus } from "./feedback.mjs";
 import {
   cleanNickname,
   conversationPresentation,
@@ -494,7 +494,7 @@ async function deleteSavedGroup(group) {
   if (chat?.drafts.size) notice.push("还有 " + chat.drafts.size + " 个会话有未发送的草稿。");
   if (unsavedFiles) notice.push("还有 " + unsavedFiles + " 个接收文件未另存，移除后将无法从聊天或传输列表另存。");
   if (chat?.drafts.size || unsavedFiles) notice.push("如需处理，请取消并选择“查看本群聊天和文件”。");
-  if (!confirm(notice.join("\n\n"))) return false;
+  if (!await confirmAction(action, notice.join("\n\n"), action)) return false;
   try {
     const command = group.group_id === state.session?.group_id ? "close_session" : "delete_saved_group";
     await call(command, { groupId: group.group_id });
@@ -573,8 +573,10 @@ function addReceivedFile(payload) {
   const item = {
     from: payload.from,
     mine: false,
-    status: "已接收 · 请在退出前另存",
-    content: `文件已接收：${fileName}`,
+    status: "已接收 · 如需保留，请在退出前另存（缓存最多保留 7 天）",
+    content: fileName,
+    preview_id: payload.preview_id,
+    total_size: payload.total_size,
     kind: "file",
     group_id: payload.group_id,
     file_id: payload.file_id,
@@ -597,7 +599,7 @@ function addReceivedFile(payload) {
 async function saveReceivedFile(item) {
   try {
     const saved = await call("save_file_as", { path: item.path, fileName: item.file_name });
-    const transfer = state.conversations.get(item.group_id)?.transfers.get(item.file_id);
+    const transfer = !item.mine && state.conversations.get(item.group_id)?.transfers.get(item.file_id);
     if (transfer) {
       transfer.exported = true;
       if (transfer.message) {
@@ -606,9 +608,9 @@ async function saveReceivedFile(item) {
       }
     }
     if (item.group_id === state.session?.group_id) renderTransfers();
-    setStatus(`已另存为：${saved}`);
+    setStatus(`已另存为：${saved}`, $("attachment-preview"));
   } catch (err) {
-    if (err !== "未选择保存位置") reportError("另存文件失败", err);
+    if (err !== "未选择保存位置") reportError("另存文件失败，缓存可能已清理或文件已移动", err, $("attachment-preview"));
   }
 }
 
@@ -779,13 +781,13 @@ async function sendOneFile(path) {
   const item = { mine: true, from: state.session?.device_id, content: path.split(/[\\/]/).at(-1), status: "发送中", kind: "file" };
   pushMessage(activeMessages(), item);
   try {
-    await call("send_file", {
+    const sent = await call("send_file", {
       groupId: state.session.group_id,
       path,
       targetDeviceId: state.selected.type === "direct" ? state.selected.id : null,
       senderNickname: senderNickname(),
     });
-    item.status = "已发送";
+    Object.assign(item, sent, { path, file_name: item.content, status: "已发送" });
     if (state.selected === selection && $("file-path").value === path) $("file-path").value = "";
   } catch (err) {
     item.status = "发送失败";
@@ -806,7 +808,7 @@ async function sendFiles(paths) {
   const recipient = target.type === "group" ? groupNameOf(state.session) : displayName(target.id);
   if (state.session.status === "unreachable") { setStatus("连接中断，重连后可发送文件。"); return; }
   const names = uniquePaths.map((path) => path.split(/[\\/]/).at(-1));
-  if (!confirm(`向「${recipient}」发送 ${uniquePaths.length} 个文件？\n\n${names.join("\n")}`)) return;
+  if (!await confirmAction("发送文件", `向「${recipient}」发送 ${uniquePaths.length} 个文件？\n\n${names.join("\n")}`, "发送")) return;
   for (const path of uniquePaths) {
     if (state.session?.group_id !== groupId || state.selected !== target) {
       setStatus("聊天对象已切换，剩余文件未发送。");

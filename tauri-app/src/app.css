@@ -245,3 +245,18 @@ dialog:has(.dialog-feedback) > .modal { overflow: auto; overscroll-behavior: con
 }
 pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .modal p { overflow-wrap: anywhere; }
+
+.attachment-card { display: grid; justify-items: start; gap: 6px; max-width: 100%; min-width: min(180px, 100%); padding: 10px 14px; border: 1px solid var(--line); border-inline-start: 4px solid #66778a; border-radius: 8px; background: white; overflow-wrap: anywhere; }
+.attachment-type { font-size: 12px; font-weight: 600; color: #46586b; }
+.attachment-image { border-inline-start-color: #257257; }
+.attachment-video { border-inline-start-color: #73549d; }
+.attachment-video button::before { content: "▶ "; }
+.attachment-text { border-inline-start-color: #33689a; }
+.attachment-text strong { font-family: Consolas, monospace; }
+.attachment-image button img { display: block; width: 160px; height: 100px; object-fit: contain; margin-bottom: 4px; }
+#action-description { white-space: pre-wrap; }
+#attachment-preview { width: min(760px, calc(100vw - 24px)); }
+#preview-title { overflow-wrap: anywhere; }
+#preview-body { min-width: 0; }
+#preview-body img, #preview-body video { display: block; margin: auto; max-width: 100%; max-height: 58dvh; }
+#preview-body pre { max-height: 58dvh; user-select: text; }

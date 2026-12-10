@@ -1,5 +1,6 @@
 package org.lanmesh.android
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -76,6 +77,11 @@ internal fun ChatPane(service: MeshService, group: GroupView, peer: UUID?) {
         if (row != null && uri != null) service.exportFile(group.config.groupId, row, uri)
         exporting = null
     }
+    var previewId by rememberSaveable(id, peer) { mutableStateOf<String?>(null) }
+    fun export(entry: ChatEntry) {
+        exporting = entry.id.toString()
+        destination.launch(entry.text.substringAfterLast('/').substringAfterLast('\\').ifBlank { "文件" })
+    }
     val focus = LocalFocusManager.current
     val entries = remember(group.messages, peer) { group.messages.conversation(peer).asReversed() }
     val scroll = rememberLazyListState()
@@ -84,16 +90,20 @@ internal fun ChatPane(service: MeshService, group: GroupView, peer: UUID?) {
     LaunchedEffect(entries.firstOrNull()?.id) {
         if (scroll.firstVisibleItemIndex <= 1 || entries.firstOrNull()?.own == true) scroll.scrollToItem(0)
     }
+    val preview = previewId?.let { row -> group.messages.find { it.id.toString() == row } }
+    if (preview?.path != null) {
+        BackHandler { previewId = null }
+        AttachmentPreview(preview, onBack = { previewId = null }, save = { export(preview) })
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         if (entries.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             Text("暂无消息。聊天记录保留到本次会话结束。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else LazyColumn(Modifier.fillMaxWidth().weight(1f), state = scroll, reverseLayout = true,
             contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(entries, key = { it.id.toString() }) { entry ->
-                MessageBubble(entry, canSend, group, save = {
-                    exporting = entry.id.toString()
-                    destination.launch(entry.text.substringAfterLast('/').substringAfterLast('\\').ifBlank { "文件" })
-                }, resume = { service.resumeFile(id, entry.id) }, retry = { service.retryText(id, entry.id) },
+                MessageBubble(entry, canSend, group, save = { export(entry) },
+                    preview = { previewId = entry.id.toString() }, resume = { service.resumeFile(id, entry.id) }, retry = { service.retryText(id, entry.id) },
                     stop = { service.stopFile(id, entry.id) })
             }
         }
@@ -116,24 +126,33 @@ internal fun ChatPane(service: MeshService, group: GroupView, peer: UUID?) {
 
 @Composable
 private fun MessageBubble(entry: ChatEntry, online: Boolean, group: GroupView, save: () -> Unit, resume: () -> Unit,
-    retry: () -> Unit, stop: () -> Unit) {
+    retry: () -> Unit, stop: () -> Unit, preview: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val clock = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val clipboard = LocalClipboardManager.current
     var copied by remember(entry.state, entry.detail) { mutableStateOf(false) }
     val resumable = !entry.own && entry.state in listOf("接收中", "等待续传")
-    val failedReceive = entry.file && !entry.own && entry.path == null && !resumable
+    val failedReceive = entry.file && !entry.own && entry.path == null && !resumable && entry.state != "缓存已清理"
     val failedSend = entry.state.startsWith("发送失败")
+    val kind = remember(entry.text, entry.file) { if (entry.file) attachmentKind(entry.text) else null }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (entry.own) Alignment.End else Alignment.Start) {
         Text("${entry.sender} · ${clock.format(Date(entry.time))}", style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant)
         Surface(Modifier.padding(top = 3.dp).widthIn(max = 320.dp),
             shape = RoundedCornerShape(14.dp),
-            color = if (entry.own) colors.primaryContainer else colors.surfaceContainerHigh) {
+            color = when (kind) {
+                AttachmentKind.Video -> colors.tertiaryContainer
+                AttachmentKind.Text -> colors.secondaryContainer
+                AttachmentKind.Image, AttachmentKind.File -> colors.surfaceContainerHigh
+                null -> if (entry.own) colors.primaryContainer else colors.surfaceContainerHigh
+            }) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (entry.file) Text("文件", style = MaterialTheme.typography.labelSmall)
+                if (kind != null) Text(kind.label, style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                if (kind == AttachmentKind.Image && entry.path != null) {
+                    AttachmentThumbnail(entry.path, preview)
+                }
                 Text(entry.text, style = MaterialTheme.typography.bodyLarge)
-                if (entry.file && entry.percent != null && !failedReceive && !failedSend) {
+                if (entry.file && entry.path == null && entry.percent != null && !failedReceive && !failedSend) {
                     LinearProgressIndicator(progress = { entry.percent / 100f }, modifier = Modifier.width(160.dp).padding(vertical = 6.dp))
                 }
                 if (entry.state.isNotBlank()) Text(listOfNotNull(entry.state, entry.percent?.takeUnless { failedReceive || failedSend }?.let { "$it%" }).joinToString(" · "),
@@ -142,8 +161,11 @@ private fun MessageBubble(entry: ChatEntry, online: Boolean, group: GroupView, s
                 if (entry.own && entry.file && entry.state in setOf("准备发送", "发送中"))
                     TextButton(onClick = stop) { Text("停止发送") }
                 if (entry.path != null) {
-                    if (entry.state != "已保存") Text("要长期保留，请另存为。", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = save) { Text("另存为") }
+                    if (!entry.own && entry.state != "已保存") Text("请在会话结束前另存，缓存最多保留 7 天。", style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        if (kind?.action != null) TextButton(onClick = preview) { Text(kind.action) }
+                        TextButton(onClick = save) { Text("另存为") }
+                    }
                 } else if (resumable) {
                     TextButton(enabled = online, onClick = resume) { Text("请求续传") }
                 } else if (failedReceive) {

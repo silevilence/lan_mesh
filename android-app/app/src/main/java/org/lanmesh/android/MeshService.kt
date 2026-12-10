@@ -54,6 +54,24 @@ class MeshService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        scope.launch {
+            while (isActive) {
+                val completed = current.value.values.flatMap { group ->
+                    group.messages.mapNotNull { message -> message.path?.let { Triple(group.config.groupId, message.id, it) } }
+                }
+                val removed = withContext(Dispatchers.IO) {
+                    cleanOldAttachmentSessions()
+                    completed.filter { (_, _, path) ->
+                        val file = java.io.File(path)
+                        file.isFile && file.lastModified() < System.currentTimeMillis() - CACHE_WEEK && file.delete()
+                    }
+                }
+                for ((group, id, path) in removed) editMessage(group, id) {
+                    if (it.path == path) it.copy(path = null, state = "缓存已清理", percent = null) else it
+                }
+                delay(60 * 60 * 1000L)
+            }
+        }
         monitor = MeshNetwork(this) { route ->
             currentNetwork.value = route.transport
             for ((id, runtime) in runtimes) {
@@ -125,7 +143,7 @@ class MeshService : Service() {
             if (runtimes[id] !== runtime) return@transition
             try {
                 if (runtime.session != null) return@transition
-                val session = MeshSession.open(runtime.config, cacheDir) { raw ->
+                val session = MeshSession.open(runtime.config, attachmentCache()) { raw ->
                     scope.launch {
                         if (runtimes[id] === runtime) event(runtime, JSONObject(raw))
                     }
@@ -210,7 +228,7 @@ class MeshService : Service() {
                 refreshMembers(runtime)
                 updateNotification()
             }
-            "sent" -> editMessage(id, UUID.fromString(event.getString("id"))) { it.copy(percent = event.getInt("percent")) }
+            "sent" -> editMessage(id, UUID.fromString(event.getString("id"))) { it.copy(percent = event.getInt("percent"), path = event.nullableString("path") ?: it.path) }
             "received" -> {
                 val source = event.getString("source")
                 val row = ChatEntry(UUID.fromString(event.getString("id")), event.nullableString("peer")?.let(UUID::fromString),

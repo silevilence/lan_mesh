@@ -21,7 +21,7 @@ use lan_mesh_core::{
 };
 use std::{
     net::{IpAddr, SocketAddr},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 use tauri::{AppHandle, State};
@@ -522,14 +522,15 @@ pub(crate) async fn save_file_as(
     path: String,
     file_name: Option<String>,
 ) -> Result<String, String> {
-    let destination = pick_save_path(file_name.unwrap_or_else(|| {
-        Path::new(&path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("received-file")
-            .to_string()
-    }))
-    .await?;
+    let source = tokio::fs::canonicalize(&path).await.map_err(err_string)?;
+    let name = safe_file_name(file_name.as_deref().unwrap_or(&path));
+    let destination = pick_save_path(name).await?;
+    if tokio::fs::canonicalize(&destination)
+        .await
+        .is_ok_and(|p| p == source)
+    {
+        return Ok(destination);
+    }
     tokio::fs::copy(&path, &destination)
         .await
         .map_err(err_string)?;

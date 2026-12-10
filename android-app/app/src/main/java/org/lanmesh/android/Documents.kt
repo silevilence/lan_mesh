@@ -18,7 +18,7 @@ internal suspend fun Context.documentName(uri: Uri): String = withContext(Dispat
 internal suspend fun Context.withPickedFile(uri: Uri, send: suspend (File, String) -> Unit) {
     withContext(Dispatchers.IO) {
         val name = documentName(uri)
-        val file = File.createTempFile("outgoing-", ".bin", cacheDir)
+        val file = File.createTempFile("outgoing-", ".bin", attachmentCache())
         try {
             val input = contentResolver.openInputStream(uri) ?: throw IOException("无法打开所选文件")
             input.use { src -> file.outputStream().use { dst ->

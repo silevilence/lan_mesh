@@ -96,10 +96,10 @@ pub(crate) fn main_window_visible(app: &AppHandle) -> bool {
 fn hide_main_window(window: &tauri::WebviewWindow) {
     let settings = window.state::<TraySettings>();
     if settings.first_hide.swap(false, Ordering::Relaxed) && should_show_tray_hint(window) {
-        rfd::MessageDialog::new()
-            .set_title("LAN Mesh 将在后台运行")
-            .set_description("点击任务栏右侧的 LAN Mesh 图标可以重新打开窗口。要退出程序，右键点击该图标，选择“退出程序”。")
-            .set_buttons(rfd::MessageButtons::Ok)
+        let _ = notify_rust::Notification::new()
+            .app_id("dev.lanmesh.desktop")
+            .summary("LAN Mesh 将在后台运行")
+            .body("点击托盘图标可打开主界面，右键菜单可退出程序。")
             .show();
     }
     let _ = window.hide();

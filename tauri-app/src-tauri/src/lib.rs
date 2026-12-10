@@ -1,3 +1,4 @@
+mod attachments;
 mod commands;
 mod events;
 mod groups;
@@ -16,6 +17,13 @@ const DISCOVERY_PORT: u16 = 37020;
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(attachments::PreviewFiles::default())
+        .register_asynchronous_uri_scheme_protocol("attachment", |context, request, responder| {
+            let path = attachments::resolve(context.app_handle(), request.uri().path());
+            tauri::async_runtime::spawn(async move {
+                responder.respond(attachments::response(path, request).await);
+            });
+        })
         .manage(updates::PendingUpdate::default())
         .manage(updates::UpdateSettings::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -68,6 +76,7 @@ pub fn run() {
             let received_files = state.received_files.clone();
             let received_update_packages = state.received_update_packages.clone();
             app.manage(state);
+            tauri::async_runtime::spawn(attachments::clean_periodically(received_files.clone()));
             notifications::setup(app);
             tray::setup(app)?;
             let handle = app.handle().clone();
