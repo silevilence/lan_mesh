@@ -173,8 +173,13 @@ impl Client {
     }
 
     pub async fn rename(&self, name: String) -> Result<Value> {
-        self.session.announce_nickname(Some(name.clone())).await?;
-        *self.nickname.write().unwrap() = name;
+        *self.nickname.write().unwrap() = name.clone();
+        // announce_nickname updates the member record before sending. The next
+        // handshake advertises it even if the current socket has closed.
+        match self.session.announce_nickname(Some(name)).await {
+            Ok(()) | Err(lan_mesh::NetworkError::ChannelClosed) => {}
+            Err(err) => return Err(err.into()),
+        }
         Ok(Value::Null)
     }
 

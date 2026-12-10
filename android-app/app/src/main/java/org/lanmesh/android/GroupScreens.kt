@@ -1,6 +1,5 @@
 package org.lanmesh.android
 
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +29,7 @@ import java.util.UUID
 @Composable
 internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySettings: () -> Unit,
     notificationsEnabled: Boolean, notificationSettings: () -> Unit, requestNotifications: () -> Unit) {
+    val profile by service.profile.collectAsStateWithLifecycle()
     val groups by service.groups.collectAsStateWithLifecycle()
     val network by service.network.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf("home") }
@@ -45,11 +45,26 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
             Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize()
                 .widthIn(max = 720.dp).padding(horizontal = 20.dp)) {
                 when {
+                    page == "settings" -> {
+                        ScreenTitle("设置", back)
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("个人资料", style = MaterialTheme.typography.titleMedium)
+                            var name by rememberSaveable(profile.name) { mutableStateOf(profile.name.orEmpty()) }
+                            if (profile.choices.isNotEmpty()) {
+                                Text("各群原来的昵称不同。请选择或输入以后使用的昵称。")
+                                profile.choices.forEach { TextButton(onClick = { name = it }) { Text(it) } }
+                            }
+                            OutlinedTextField(name, { name = it }, label = { Text("我的昵称") }, singleLine = true)
+                            Button(enabled = name.isNotBlank() && name.trim() != profile.name,
+                                onClick = { service.setNickname(name) }) { Text("保存昵称") }
+                            ConnectionSettings(batteryRestricted, batterySettings, notificationsEnabled, notificationSettings)
+                        }
+                    }
                     page == "join" -> JoinScreen(service, groups, back, { id ->
                         selected = id.toString()
                         page = "group"
-                    }) { relay, nickname ->
-                        selected = service.join(relay, nickname).toString()
+                    }) { relay ->
+                        selected = service.join(relay).toString()
                         page = "group"
                         requestNotifications()
                     }
@@ -62,7 +77,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("我的群组", style = MaterialTheme.typography.headlineMedium)
-                            Button(onClick = { page = "join" }) { Text("加入群组") }
+                            Button(onClick = { page = if (profile.name == null) "settings" else "join" }) { Text("加入群组") }
                         }
                         if (groups.isEmpty()) {
                             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -82,7 +97,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(network, style = MaterialTheme.typography.labelLarge)
-                            ConnectionSettings(batteryRestricted, batterySettings, notificationsEnabled, notificationSettings)
+                            TextButton(onClick = { page = "settings" }) { Text("设置") }
                         }
                     }
                 }
@@ -133,11 +148,10 @@ internal fun ScreenTitle(text: String, back: () -> Unit, action: @Composable () 
 
 @Composable
 private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back: () -> Unit,
-    open: (UUID) -> Unit, join: (FoundRelay, String) -> Unit) {
+    open: (UUID) -> Unit, join: (FoundRelay) -> Unit) {
     var manual by rememberSaveable { mutableStateOf(false) }
     var host by rememberSaveable { mutableStateOf("") }
     var port by rememberSaveable { mutableStateOf("") }
-    var nickname by rememberSaveable { mutableStateOf(Build.MODEL) }
     var alias by rememberSaveable { mutableStateOf("") }
     var addressError by remember { mutableStateOf<String?>(null) }
     var relays by remember { mutableStateOf(emptyList<FoundRelay>()) }
@@ -163,8 +177,6 @@ private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back:
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(nickname, { nickname = it }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text("我的昵称") })
         if (manual) {
             val needsPort = !host.contains("lanmesh:", true) && !host.contains("]:") && host.count { it == ':' } != 1
             val portError = needsPort && addressError?.contains("端口范围") == true
@@ -177,7 +189,7 @@ private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back:
                 label = { Text("TCP 端口") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("本机群名（可选）") })
-            Button(enabled = !joining && host.isNotBlank() && nickname.isNotBlank(), onClick = {
+            Button(enabled = !joining && host.isNotBlank(), onClick = {
                 val invite = try { joinAddress(host, port) } catch (e: IllegalArgumentException) {
                     addressError = e.message
                     return@Button
@@ -197,7 +209,7 @@ private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back:
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { lastError = e; null }
                         } ?: throw lastError ?: IllegalArgumentException("邀请中没有可用地址")
-                        join(relay, nickname.trim())
+                        join(relay)
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = "加入失败：${e.localizedMessage}" }
                     finally { joining = false }
@@ -215,8 +227,8 @@ private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back:
                 val saved = groups[relay.group]
                 FilledTonalCard(saved?.config?.name ?: relay.name, relay.address, if (saved == null) "加入" else "已加入") {
                     if (saved != null && saved.config.address == relay.address) open(relay.group)
-                    else if (saved != null) join(relay.copy(name = saved.config.name), saved.config.nickname)
-                    else if (nickname.isBlank()) error = "请输入昵称" else join(relay, nickname.trim())
+                    else if (saved != null) join(relay.copy(name = saved.config.name))
+                    else join(relay)
                 }
             }
         }
@@ -270,13 +282,11 @@ private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit
     else ChatPane(service, group, null)
     if (edit) {
         var name by rememberSaveable { mutableStateOf(group.config.name) }
-        var nickname by rememberSaveable { mutableStateOf(group.config.nickname) }
         AlertDialog(onDismissRequest = { edit = false }, title = { Text("群组设置") },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("本机群名") }, singleLine = true)
-                OutlinedTextField(nickname, { nickname = it }, label = { Text("我的昵称") }, singleLine = true)
-            } }, confirmButton = { TextButton(enabled = name.isNotBlank() && nickname.isNotBlank(), onClick = {
-                service.updateGroup(group.config.groupId, name, nickname)
+            } }, confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
+                service.updateGroup(group.config.groupId, name)
                 edit = false
             }) { Text("保存") } }, dismissButton = { TextButton(onClick = { edit = false }) { Text("取消") } })
     }

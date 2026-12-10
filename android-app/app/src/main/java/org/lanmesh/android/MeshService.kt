@@ -52,8 +52,19 @@ class MeshService : Service() {
     private val currentNetwork = MutableStateFlow("正在获取网络状态")
     internal val network = currentNetwork.asStateFlow()
 
+    private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
+    private fun savedGroups(): List<GroupConfig> {
+        val rows = JSONArray(prefs.getString("groups", "[]"))
+        return List(rows.length()) { GroupConfig.from(rows.getJSONObject(it)) }
+    }
+    internal lateinit var profile: MutableStateFlow<NicknameProfile>
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        val initial = nicknameProfile(prefs.getString("nickname", null), savedGroups().map { it.nickname }, android.os.Build.MODEL)
+        profile = MutableStateFlow(initial)
+        initial.name?.let { prefs.edit().putString("nickname", it).apply() }
         scope.launch {
             while (isActive) {
                 val completed = current.value.values.flatMap { group ->
@@ -96,9 +107,8 @@ class MeshService : Service() {
         // The launcher requests foreground startup only from a visible activity.
         startForeground(NOTICE, notification())
         foreground = true
-        val saved = JSONArray(getSharedPreferences(PREFS, MODE_PRIVATE).getString("groups", "[]"))
-        for (i in 0 until saved.length()) {
-            val config = GroupConfig.from(saved.getJSONObject(i))
+        for (saved in savedGroups()) {
+            val config = saved.copy(nickname = profile.value.name ?: saved.nickname)
             if (config.groupId !in runtimes) attach(config)
         }
         updateNotification()
@@ -109,14 +119,15 @@ class MeshService : Service() {
 
     internal suspend fun discover(): List<FoundRelay> = monitor.discover()
 
-    internal fun join(relay: FoundRelay, nickname: String): UUID {
+    internal fun join(relay: FoundRelay): UUID {
+        val nickname = checkNotNull(profile.value.name)
         val previous = runtimes[relay.group]
         if (previous == null) {
             val config = GroupConfig(relay.group, UUID.randomUUID(), relay.address, relay.name.ifBlank { relay.address }, nickname)
             attach(config)
             persist()
         } else {
-            updateGroup(relay.group, relay.name.ifBlank { previous.config.name }, nickname, relay.address)
+            updateGroup(relay.group, relay.name.ifBlank { previous.config.name }, relay.address)
         }
         if (!foreground) startForegroundService(Intent(this, MeshService::class.java))
         return relay.group
@@ -182,20 +193,38 @@ class MeshService : Service() {
         }
     }
 
-    internal fun updateGroup(id: UUID, name: String, nickname: String, address: String? = null) {
+    internal fun setNickname(value: String) {
+        val name = value.trim()
+        require(name.isNotEmpty())
+        prefs.edit().putString("nickname", name).apply()
+        profile.value = NicknameProfile(name)
+        for ((id, runtime) in runtimes) {
+            runtime.config = runtime.config.copy(nickname = name)
+            change(id) { it.copy(config = runtime.config) }
+            transition(id) {
+                if (runtimes[id] !== runtime) return@transition
+                try {
+                    runtime.session?.rename(runtime.config.nickname)
+                    refreshMembers(runtime)
+                } catch (e: Exception) {
+                    change(id) { it.copy(error = "昵称同步失败：${e.localizedMessage}") }
+                }
+            }
+        }
+    }
+
+    internal fun updateGroup(id: UUID, name: String, address: String? = null) {
         val runtime = runtimes[id] ?: return
         transition(id) {
             if (runtimes[id] !== runtime) return@transition
             try {
                 val config = runtime.config
-                val next = config.copy(name = name.trim().ifEmpty { config.name }, nickname = nickname.trim(),
+                val next = config.copy(name = name.trim().ifEmpty { config.name },
                     address = address ?: config.address)
-                require(next.nickname.isNotEmpty()) { "请输入昵称" }
-                if (next.nickname != config.nickname) runtime.session?.rename(next.nickname)
                 if (next.address != config.address) runtime.session?.follow(next.address)
                 if (runtimes[id] !== runtime) return@transition
-                runtime.config = next
-                change(id) { it.copy(config = next, error = null) }
+                runtime.config = next.copy(nickname = runtime.config.nickname)
+                change(id) { it.copy(config = runtime.config, error = null) }
                 refreshMembers(runtime)
                 persist()
                 if (runtime.session == null) open(runtime)

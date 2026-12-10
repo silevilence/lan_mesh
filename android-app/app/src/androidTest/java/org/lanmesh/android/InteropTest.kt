@@ -94,14 +94,17 @@ class InteropTest {
         service = binding.get(15, TimeUnit.SECONDS)
         try {
             log("manual join")
+            tap("设置")
+            typeText("Android-Test")
+            tap("保存昵称")
+            tap("返回")
             tap("加入群组")
             tap("手动加入")
-            waitFor("manual fields") { device.findObjects(By.clazz("android.widget.EditText")).size == 4 }
-            typeText("Android-Test")
+            waitFor("manual fields") { device.findObjects(By.clazz("android.widget.EditText")).size == 3 }
             val payload = org.json.JSONObject().put("version", 1).put("group_id", groupA.toString()).put("group_name", "Alpha")
                 .put("relay_addrs", org.json.JSONArray().put("10.0.2.2:$portA"))
             val code = java.util.Base64.getEncoder().encodeToString(payload.toString().toByteArray())
-            typeText("群组：Alpha\n分享码：lanmesh:$code", 1)
+            typeText("群组：Alpha\n分享码：lanmesh:$code")
             tap("连接群组")
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -121,10 +124,15 @@ class InteropTest {
             find(By.text("Draft-check-42"))
             tap("群设置")
             find(By.text("群组设置"))
-            waitFor("group setting fields") { device.findObjects(By.clazz("android.widget.EditText")).size >= 2 }
+            waitFor("group setting fields") { device.findObjects(By.clazz("android.widget.EditText")).size >= 1 }
             typeText("同事 Alpha")
-            typeText("Android-Updated", 1)
             tap("保存")
+            tap("返回")
+            tap("设置")
+            typeText("Android-Updated")
+            tap("保存昵称")
+            tap("返回")
+            tap("同事 Alpha")
             waitFor("session retained after rename") {
                 val view = service.groups.value[groupA]
                 view?.config?.nickname == "Android-Updated" && view.config.name == "同事 Alpha" &&
@@ -283,8 +291,8 @@ class InteropTest {
             val original = service.groups.value.getValue(beta).config
             instrumentation.runOnMainSync {
                 val relay = FoundRelay(beta, original.name, original.address)
-                service.join(relay, "rejoin-1")
-                service.join(relay, "rejoin-2")
+                service.join(relay)
+                service.setNickname("rejoin-2")
             }
             waitFor("replacement Leaf connected") {
                 val view = service.groups.value[beta]
