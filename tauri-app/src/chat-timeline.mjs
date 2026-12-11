@@ -62,6 +62,9 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
   function makeRow(item) {
     const node = document.createElement("article");
     node.className = item.mine ? "message mine" : "message";
+    const avatar = document.createElement("span");
+    avatar.className = "contact-avatar person message-avatar";
+    avatar.setAttribute("aria-hidden", "true");
     const author = document.createElement("strong");
     const time = document.createElement("time");
     const meta = document.createElement("header");
@@ -71,14 +74,14 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
     const attachment = item.kind === "file" ? createAttachmentCard(body, item, preview) : null;
     if (!attachment) body.textContent = item.content;
     const status = document.createElement("small");
-    node.append(meta, body, status);
+    node.append(avatar, meta, body, status);
     const date = new Date(item.at);
     if (Number.isFinite(date.getTime())) {
       time.dateTime = date.toISOString();
       time.title = date.toLocaleString();
       time.textContent = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     }
-    const row = { node, author, status, attachment, action: null, retry: null, issue: null };
+    const row = { node, avatar, author, status, attachment, action: null, retry: null, issue: null };
     rows.set(item, row);
     itemsByNode.set(node, item);
     paint(item);
@@ -89,6 +92,7 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
     const row = rows.get(item);
     if (!row) return;
     row.attachment?.update();
+    row.avatar.textContent = Array.from(displayName(item.from))[0] || "#";
     const name = item.mine ? "我 · " + displayName(item.from) : displayName(item.from);
     if (row.author.textContent !== name) row.author.textContent = name;
     const status = item.kind === "text" && !item.mine ? "" : item.status;

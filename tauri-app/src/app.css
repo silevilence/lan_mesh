@@ -143,6 +143,10 @@ input::placeholder, textarea::placeholder { color: #617185; font-weight: 400; }
 .messages.drag-over { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .messages > .hint { align-self: center; margin: auto; text-align: center; }
 .message { flex: none; min-width: 0; max-width: min(82%, 640px); display: grid; justify-items: start; gap: 3px; }
+.message { position: relative; padding-inline-start: 43px; min-height: 35px; }
+.message.mine { padding-inline: 0 43px; }
+.message-avatar { position: absolute; inset: 0 auto auto 0; }
+.mine .message-avatar { inset: 0 0 auto auto; }
 .message header { display: flex; align-items: baseline; gap: 8px; max-width: 100%; font-size: 12px; color: #4c6075; }
 .message header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .message time { white-space: nowrap; font-variant-numeric: tabular-nums; }

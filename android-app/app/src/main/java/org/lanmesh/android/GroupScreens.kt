@@ -124,7 +124,7 @@ private fun FilledTonalCard(title: String, detail: String, state: String, select
 internal fun Initial(name: String) {
     Box(Modifier.size(42.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center) {
-        Text(name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer,
+        Text(name.takeIf { it.isNotEmpty() }?.let { String(Character.toChars(it.codePointAt(0))).uppercase() } ?: "#", color = MaterialTheme.colorScheme.onPrimaryContainer,
             fontWeight = FontWeight.SemiBold)
     }
 }

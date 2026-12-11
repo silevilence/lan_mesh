@@ -35,7 +35,8 @@ internal data class ChatEntry(
     val state: String = "",
     val percent: Int? = null,
     val path: String? = null,
-    val detail: String = ""
+    val detail: String = "",
+    val source: UUID? = null
 )
 
 internal fun List<ChatEntry>.conversation(peer: UUID?) = filter { it.peer == peer }
@@ -135,56 +136,63 @@ private fun MessageBubble(entry: ChatEntry, online: Boolean, group: GroupView, s
     val failedReceive = entry.file && !entry.own && entry.path == null && !resumable && entry.state != "缓存已清理"
     val failedSend = entry.state.startsWith("发送失败")
     val kind = remember(entry.text, entry.file) { if (entry.file) attachmentKind(entry.text) else null }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (entry.own) Alignment.End else Alignment.Start) {
-        Text("${entry.sender} · ${clock.format(Date(entry.time))}", style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant)
-        Surface(Modifier.padding(top = 3.dp).widthIn(max = 320.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = when (kind) {
-                AttachmentKind.Video -> colors.tertiaryContainer
-                AttachmentKind.Text -> colors.secondaryContainer
-                AttachmentKind.Image, AttachmentKind.File -> colors.surfaceContainerHigh
-                null -> if (entry.own) colors.primaryContainer else colors.surfaceContainerHigh
-            }) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (kind != null) Text(kind.label, style = MaterialTheme.typography.labelMedium, color = colors.primary)
-                if (kind == AttachmentKind.Image && entry.path != null) {
-                    AttachmentThumbnail(entry.path, preview)
-                }
-                Text(entry.text, style = MaterialTheme.typography.bodyLarge)
-                if (entry.file && entry.path == null && entry.percent != null && !failedReceive && !failedSend) {
-                    LinearProgressIndicator(progress = { entry.percent / 100f }, modifier = Modifier.width(160.dp).padding(vertical = 6.dp))
-                }
-                if (entry.state.isNotBlank()) Text(listOfNotNull(entry.state, entry.percent?.takeUnless { failedReceive || failedSend }?.let { "$it%" }).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall)
-                if (entry.detail.isNotBlank()) Text(entry.detail, style = MaterialTheme.typography.bodySmall)
-                if (entry.own && entry.file && entry.state in setOf("准备发送", "发送中"))
-                    TextButton(onClick = stop) { Text("停止发送") }
-                if (entry.path != null) {
-                    if (!entry.own && entry.state != "已保存") Text("请在会话结束前另存，缓存最多保留 7 天。", style = MaterialTheme.typography.bodySmall)
-                    Row {
-                        if (kind?.action != null) TextButton(onClick = preview) { Text(kind.action) }
-                        TextButton(onClick = save) { Text("另存为") }
+    val member = group.members.find { it.id == (if (entry.own) group.config.deviceId else entry.source) }
+    val name = member?.name ?: if (entry.own) group.config.nickname else entry.sender
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp,
+        if (entry.own) Alignment.End else Alignment.Start)) {
+        if (!entry.own) Initial(name)
+        Column(Modifier.weight(1f, fill = false), horizontalAlignment = if (entry.own) Alignment.End else Alignment.Start) {
+            Text("${entry.sender} · ${clock.format(Date(entry.time))}", style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant)
+            Surface(Modifier.padding(top = 3.dp).widthIn(max = 320.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = when (kind) {
+                    AttachmentKind.Video -> colors.tertiaryContainer
+                    AttachmentKind.Text -> colors.secondaryContainer
+                    AttachmentKind.Image, AttachmentKind.File -> colors.surfaceContainerHigh
+                    null -> if (entry.own) colors.primaryContainer else colors.surfaceContainerHigh
+                }) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    if (kind != null) Text(kind.label, style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                    if (kind == AttachmentKind.Image && entry.path != null) {
+                        AttachmentThumbnail(entry.path, preview)
                     }
-                } else if (resumable) {
-                    TextButton(enabled = online, onClick = resume) { Text("请求续传") }
-                } else if (failedReceive) {
-                    Text("文件未保存，请让发送者重新发送。", style = MaterialTheme.typography.bodySmall)
-                } else if (failedSend && !entry.file) {
-                    TextButton(enabled = online, onClick = retry) { Text("重试发送") }
-                } else if (failedSend) {
-                    Text("请检查连接和文件，再选择文件发送。", style = MaterialTheme.typography.bodySmall)
-                }
-                if (failedReceive || failedSend || entry.state.startsWith("保存失败") || entry.detail.startsWith("请求续传失败")) {
-                    TextButton(onClick = {
-                        val description = listOf("群组：${group.config.name}", "会话：${group.conversationName(entry.peer)}",
-                            "时间：${DateFormat.getDateTimeInstance().format(Date(entry.time))}", "消息编号：${entry.id}",
-                            if (entry.file) "文件：${entry.text}" else "文本发送", entry.state, entry.detail).filter(String::isNotBlank)
-                        clipboard.setText(AnnotatedString(description.joinToString("\n")))
-                        copied = true
-                    }) { Text(if (copied) "已复制" else "复制错误") }
+                    Text(entry.text, style = MaterialTheme.typography.bodyLarge)
+                    if (entry.file && entry.path == null && entry.percent != null && !failedReceive && !failedSend) {
+                        LinearProgressIndicator(progress = { entry.percent / 100f }, modifier = Modifier.width(160.dp).padding(vertical = 6.dp))
+                    }
+                    if (entry.state.isNotBlank()) Text(listOfNotNull(entry.state, entry.percent?.takeUnless { failedReceive || failedSend }?.let { "$it%" }).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall)
+                    if (entry.detail.isNotBlank()) Text(entry.detail, style = MaterialTheme.typography.bodySmall)
+                    if (entry.own && entry.file && entry.state in setOf("准备发送", "发送中"))
+                        TextButton(onClick = stop) { Text("停止发送") }
+                    if (entry.path != null) {
+                        if (!entry.own && entry.state != "已保存") Text("请在会话结束前另存，缓存最多保留 7 天。", style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            if (kind?.action != null) TextButton(onClick = preview) { Text(kind.action) }
+                            TextButton(onClick = save) { Text("另存为") }
+                        }
+                    } else if (resumable) {
+                        TextButton(enabled = online, onClick = resume) { Text("请求续传") }
+                    } else if (failedReceive) {
+                        Text("文件未保存，请让发送者重新发送。", style = MaterialTheme.typography.bodySmall)
+                    } else if (failedSend && !entry.file) {
+                        TextButton(enabled = online, onClick = retry) { Text("重试发送") }
+                    } else if (failedSend) {
+                        Text("请检查连接和文件，再选择文件发送。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (failedReceive || failedSend || entry.state.startsWith("保存失败") || entry.detail.startsWith("请求续传失败")) {
+                        TextButton(onClick = {
+                            val description = listOf("群组：${group.config.name}", "会话：${group.conversationName(entry.peer)}",
+                                "时间：${DateFormat.getDateTimeInstance().format(Date(entry.time))}", "消息编号：${entry.id}",
+                                if (entry.file) "文件：${entry.text}" else "文本发送", entry.state, entry.detail).filter(String::isNotBlank)
+                            clipboard.setText(AnnotatedString(description.joinToString("\n")))
+                            copied = true
+                        }) { Text(if (copied) "已复制" else "复制错误") }
+                    }
                 }
             }
         }
+        if (entry.own) Initial(name)
     }
 }

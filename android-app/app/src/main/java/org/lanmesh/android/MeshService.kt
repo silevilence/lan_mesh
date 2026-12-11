@@ -276,7 +276,7 @@ class MeshService : Service() {
                 val source = event.getString("source")
                 val row = ChatEntry(UUID.fromString(event.getString("id")), event.nullableString("peer")?.let(UUID::fromString),
                     false, event.nullableString("sender") ?: source.take(8), event.getString("name"), event.getLong("time"),
-                    file = true, state = event.getString("state"), percent = event.getInt("percent"), path = event.nullableString("path"))
+                    source = UUID.fromString(source), file = true, state = event.getString("state"), percent = event.getInt("percent"), path = event.nullableString("path"))
                 val wasUnread = current.value[id]?.unread
                 change(id) { view ->
                     val index = view.messages.indexOfFirst { it.id == row.id }
@@ -290,7 +290,7 @@ class MeshService : Service() {
                 val sender = event.nullableString("name") ?: current.value[id]?.members?.find { it.id == source }?.name
                     ?: source.toString().take(8)
                 val entry = ChatEntry(UUID.fromString(event.getString("id")), event.nullableString("peer")?.let(UUID::fromString),
-                    false, sender, event.getString("content"), event.getLong("time"))
+                    false, sender, event.getString("content"), event.getLong("time"), source = source)
                 change(id) { it.copy(messages = it.messages + entry, unread = incomingUnread(id, entry.peer, it)) }
                 if (reading != (id to entry.peer)) updateNotification()
             }
