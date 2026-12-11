@@ -111,6 +111,8 @@ input::placeholder, textarea::placeholder { color: #617185; font-weight: 400; }
   display: grid; place-items: center; width: 35px; height: 35px; flex: none;
   border-radius: 10px; background: #dbe7fb; color: #2d5593; font-size: 16px; font-weight: 650;
 }
+.avatar-editor { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.contact-avatar img, .chat-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .contact-avatar, .rail-nav button { position: relative; }
 .contact.unread .contact-avatar::after, .rail-nav .unread::after {
   content: ""; position: absolute; right: 2px; top: 2px; width: 7px; height: 7px;

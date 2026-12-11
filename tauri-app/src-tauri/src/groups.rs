@@ -313,6 +313,29 @@ impl Groups {
         }));
     }
 
+    pub(crate) async fn personal_avatar(&self) -> Option<String> {
+        self.inner.store.avatar().await.and_then(|a| a.image)
+    }
+
+    pub(crate) async fn set_personal_avatar(&self, image: Option<String>) -> Result<(), String> {
+        let avatar = self.inner.store.set_avatar(image).await?;
+        let mut errors = Vec::new();
+        for group in self.inner.store.list().await {
+            let lock = self.operation_lock(group.group_id).await;
+            let _guard = lock.lock().await;
+            if let Some(rt) = self.runtime_if_present(group.group_id).await
+                && let Err(err) = rt.session.announce_avatar(&avatar).await
+            {
+                errors.push(err.to_string());
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
+    }
+
     pub(crate) async fn set_max_relays(&self, id: GroupId, limit: u8) -> Result<(), String> {
         let lock = self.operation_lock(id).await;
         let _guard = lock.lock().await;
@@ -496,6 +519,12 @@ impl Groups {
             group_name: Arc::from(group.group_name.as_str()),
             session: established.session,
         };
+        if let Some(avatar) = self.inner.store.avatar().await {
+            if let Err(err) = runtime.session.announce_avatar(&avatar).await {
+                runtime.session.destroy().await;
+                return Err(err.to_string());
+            }
+        }
         self.install_runtime(runtime).await;
         self.groups_changed();
         Ok(StartedGroup {

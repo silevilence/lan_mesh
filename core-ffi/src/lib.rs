@@ -39,6 +39,9 @@ enum Command {
         address: SocketAddr,
     },
     Members,
+    Avatar {
+        avatar: lan_mesh::Avatar,
+    },
     Rename {
         name: String,
     },
@@ -149,6 +152,10 @@ async fn execute(handle: i64, command: Command) -> Result<Value> {
         .cloned()
         .ok_or("群组已关闭")?;
     match command {
+        Command::Avatar { avatar } => {
+            client.session.announce_avatar(&avatar).await?;
+            Ok(Value::Null)
+        }
         Command::Members => client.members().await,
         Command::Rename { name } => client.rename(name).await,
         Command::ConnectOnce { address } => {

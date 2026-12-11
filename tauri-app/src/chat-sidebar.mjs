@@ -1,3 +1,4 @@
+import { paintAvatar } from "./avatars.mjs";
 import { $, emptyItem } from "./dom.mjs";
 import { groupExitLabel, visibleMembers } from "./ui-model.mjs";
 
@@ -51,10 +52,10 @@ function contactRow(withOptions) {
   node.append(open);
   const options = withOptions ? button("···", "row-options ghost") : null;
   if (options) node.append(options);
-  function label(name, detail, active, kind) {
+  function label(name, detail, active, kind, image) {
     node.classList.toggle("active", active);
     avatar.classList.toggle("person", kind === "person");
-    avatar.textContent = Array.from(name)[0] || "#";
+    paintAvatar(avatar, name, image);
     title.textContent = name;
     subtitle.textContent = detail;
     open.title = name + " · " + detail;
@@ -187,7 +188,7 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
       const unread = state.unread?.has(member.device_id);
       row.open.classList.toggle("unread", Boolean(unread));
       const detail = self ? "本机" : (member.previous ? "单聊记录" : member.online ? "在线 · " + routeLabel(member) : "离线");
-      row.label(name, unread ? "未读单聊 · " + detail : detail, state.selected?.id === member.device_id, "person");
+      row.label(name, unread ? "未读单聊 · " + detail : detail, state.selected?.id === member.device_id, "person", member.avatar);
       row.open.disabled = self;
       row.open.setAttribute("aria-label", self ? name + "，本机" : "与 " + name + " 单聊，" + (unread ? "未读单聊，" : "") + detail);
       row.open.onclick = () => openDirect(member.device_id);

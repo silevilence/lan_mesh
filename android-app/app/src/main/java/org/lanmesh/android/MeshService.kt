@@ -71,6 +71,17 @@ class MeshService : Service() {
         val rows = JSONArray(prefs.getString("groups", "[]"))
         return List(rows.length()) { GroupConfig.from(rows.getJSONObject(it)) }
     }
+    internal val personalAvatar by lazy { MutableStateFlow(PersonalAvatar(prefs.getLong("avatarRevision", 0L), prefs.getString("avatar", null))) }
+    internal fun setAvatar(image: String?) {
+        val value = PersonalAvatar(maxOf(System.currentTimeMillis(), personalAvatar.value.revision + 1), image)
+        prefs.edit().putLong("avatarRevision", value.revision).putString("avatar", image).apply()
+        personalAvatar.value = value
+        for ((id, runtime) in runtimes) transition(id) {
+            if (runtimes[id] !== runtime) return@transition
+            try { runtime.session?.avatar(value); refreshMembers(runtime) }
+            catch (e: Exception) { if (current.value[id]?.online == true) change(id) { it.copy(error = "头像同步失败：${e.localizedMessage}") } }
+        }
+    }
     internal lateinit var profile: MutableStateFlow<NicknameProfile>
         private set
 
@@ -179,7 +190,7 @@ class MeshService : Service() {
                     return@transition
                 runtime.manualRoute = null
                 try {
-                    val session = runtime.session ?: MeshSession.open(runtime.config, attachmentCache(), java.io.File(filesDir, "group-settings")) { raw ->
+                    val session = runtime.session ?: MeshSession.open(runtime.config, attachmentCache(), java.io.File(filesDir, "group-settings"), personalAvatar.value.takeIf { it.revision > 0 }) { raw ->
                         scope.launch { if (runtimes[id] === runtime) event(runtime, JSONObject(raw)) }
                     }.also { runtime.session = it }
                     if (runtime.ticket != ticket || runtimes[id] !== runtime) return@transition

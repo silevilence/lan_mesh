@@ -1,10 +1,11 @@
+import { paintAvatar } from "./avatars.mjs";
 import { createAttachmentCard, setupPreview } from "./attachments.mjs";
 import { $ } from "./dom.mjs";
 import { issueButton } from "./feedback.mjs";
 
 // Message objects belong to a single in-memory conversation. Keep their DOM nodes
 // while that conversation is open so selection, focus and pending clicks survive.
-export function createTimeline({ displayName, saveReceivedFile, installReceivedUpdate }) {
+export function createTimeline({ displayName, memberAvatar, saveReceivedFile, installReceivedUpdate }) {
   const preview = setupPreview(saveReceivedFile);
   const viewport = $("messages");
   const latest = $("latest-message");
@@ -92,7 +93,7 @@ export function createTimeline({ displayName, saveReceivedFile, installReceivedU
     const row = rows.get(item);
     if (!row) return;
     row.attachment?.update();
-    row.avatar.textContent = Array.from(displayName(item.from))[0] || "#";
+    paintAvatar(row.avatar, displayName(item.from), memberAvatar(item.from));
     const name = item.mine ? "我 · " + displayName(item.from) : displayName(item.from);
     if (row.author.textContent !== name) row.author.textContent = name;
     const status = item.kind === "text" && !item.mine ? "" : item.status;

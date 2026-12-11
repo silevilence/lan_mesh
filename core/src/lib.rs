@@ -1,5 +1,7 @@
 //! Core LAN Mesh communication library.
 
+mod avatar;
+pub use avatar::{Avatar, valid_avatar};
 mod file_transfer;
 mod frame;
 mod protocol;

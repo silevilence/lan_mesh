@@ -71,3 +71,63 @@ async fn relay_limit_counts_only_forwarders_and_applies_to_existing_routes() {
         session.destroy().await;
     }
 }
+
+#[tokio::test]
+async fn avatars_follow_device_identity_and_replay_clears_after_reconnect() {
+    use crate::Avatar;
+    let group = GroupId::new();
+    let relay = Session::new(DeviceId::new(), group, DeviceRole::Relay);
+    let dir = tempfile::tempdir().unwrap();
+    relay.load_settings(dir.path(), None).unwrap();
+    let addr = relay.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let a = Session::leaf(DeviceId::new(), group);
+    let b = Session::leaf(DeviceId::new(), group);
+    let first = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8F8AAAAASUVORK5CYII=".to_string();
+    let second = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==".to_string();
+    for (session, image) in [(&a, &first), (&b, &second)] {
+        session.connect(addr, None).await.unwrap();
+        session
+            .announce_nickname(Some("同名".into()))
+            .await
+            .unwrap();
+        session
+            .announce_avatar(&Avatar {
+                revision: 1,
+                image: Some(image.clone()),
+            })
+            .await
+            .unwrap();
+    }
+    let observer = Session::leaf(DeviceId::new(), group);
+    observer.connect(addr, None).await.unwrap();
+    async fn has(s: &Session, id: DeviceId, image: Option<&str>) -> bool {
+        s.members().await.iter().any(|m| {
+            m.device_id == id
+                && m.avatar.as_deref() == image
+                && m.nickname.as_deref() == Some("同名")
+        })
+    }
+    wait_until(async || {
+        has(&observer, a.device_id(), Some(&first)).await
+            && has(&observer, b.device_id(), Some(&second)).await
+    })
+    .await;
+    observer.destroy().await;
+    a.announce_avatar(&Avatar {
+        revision: 2,
+        image: None,
+    })
+    .await
+    .unwrap();
+    wait_until(async || has(&relay, a.device_id(), None).await).await;
+    let observer = Session::leaf(DeviceId::new(), group);
+    observer.connect(addr, None).await.unwrap();
+    wait_until(async || {
+        has(&observer, a.device_id(), None).await
+            && has(&observer, b.device_id(), Some(&second)).await
+    })
+    .await;
+    for s in [a, b, relay, observer] {
+        s.destroy().await;
+    }
+}

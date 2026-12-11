@@ -13,7 +13,7 @@ if (Test-Path -LiteralPath $DistDir) {
 }
 New-Item -ItemType Directory -Path $DistSrcDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $AppDir "index.html") -Destination (Join-Path $DistDir "index.html") -Force
-foreach ($Asset in "main.js", "attachments.mjs", "ui-model.mjs", "group-forms.mjs", "dom.mjs", "chat-sidebar.mjs", "chat-timeline.mjs", "feedback.mjs", "update-ui.mjs", "app.css") {
+foreach ($Asset in "main.js", "avatars.mjs", "attachments.mjs", "ui-model.mjs", "group-forms.mjs", "dom.mjs", "chat-sidebar.mjs", "chat-timeline.mjs", "feedback.mjs", "update-ui.mjs", "app.css") {
     Copy-Item -LiteralPath (Join-Path $AppDir "src\$Asset") -Destination (Join-Path $DistSrcDir $Asset) -Force
 }
 Copy-Item -LiteralPath (Join-Path $AppDir "src-tauri\icons\128x128.png") -Destination (Join-Path $DistDir "icon.png") -Force

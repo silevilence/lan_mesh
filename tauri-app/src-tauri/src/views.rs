@@ -48,6 +48,7 @@ pub(crate) struct RelayAnnouncementView {
 
 #[derive(Serialize)]
 pub(crate) struct MemberView {
+    pub(crate) avatar: Option<String>,
     pub(crate) device_id: String,
     pub(crate) online: bool,
     pub(crate) nickname: Option<String>,

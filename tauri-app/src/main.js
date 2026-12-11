@@ -1,3 +1,4 @@
+import { avatarEditor, paintAvatar } from "./avatars.mjs";
 import { createTimeline } from "./chat-timeline.mjs";
 import { createSidebar } from "./chat-sidebar.mjs";
 import { setupUpdates } from "./update-ui.mjs";
@@ -84,7 +85,9 @@ async function syncDesktopSettings() {
 }
 
 const { checkForUpdate, installReceivedUpdate } = setupUpdates({ call, state, formatBytes });
-const timeline = createTimeline({ displayName, saveReceivedFile, installReceivedUpdate });
+const profileAvatar = avatarEditor($("profile-avatar-editor"), reportError);
+function memberAvatar(id) { return state.members.find(member => member.device_id === id)?.avatar || null; }
+const timeline = createTimeline({ displayName, memberAvatar, saveReceivedFile, installReceivedUpdate });
 const { renderSessionList, renderMembers, renderTransfers, showChat } = createSidebar({
   state, call, displayName, routeLabel, openGroup, openDirect, activateSavedGroup, retrySavedGroup,
   deleteSavedGroup, reviewGroup, openJoinDialog: (relay) => openJoinDialog(relay), showIssue,
@@ -327,7 +330,7 @@ function renderConversation() {
   $("send-text").querySelector("button[type=submit]").disabled = disconnected;
   $("attach-file").disabled = disconnected;
   $("peer-title").title = presentation.title;
-  $("chat-avatar").textContent = Array.from(isGroup ? presentation.title : displayName(state.selected.id))[0];
+  paintAvatar($("chat-avatar"), isGroup ? presentation.title : displayName(state.selected.id), isGroup ? null : memberAvatar(state.selected.id));
   $("chat-avatar").classList.toggle("person", !isGroup);
   $("chat-options").hidden = !isGroup;
   $("share-button").classList.toggle("hidden", !isGroup);
@@ -676,6 +679,7 @@ $("open-chat-view").addEventListener("click", () => {
 });
 $("open-settings-view").addEventListener("click", () => {
   navigationVersion++;
+  call("personal_avatar").then(image => profileAvatar.reset(image, state.settings.nickname)).catch(err => reportError("读取个人头像失败", err));
   call("global_relay_disabled").then((value) => { $("global-no-relay").checked = value; }).catch(err => reportError("读取中继设置失败", err));
   state.view = "settings";
   renderAll();
@@ -697,6 +701,7 @@ $("save-settings").addEventListener("click", async () => {
   state.settings.notificationsEnabled = $("notifications-enabled").checked;
   state.settings.retainInstaller = $("retain-installer").checked;
   try {
+    if (profileAvatar.dirty) { await call("set_personal_avatar", {image: profileAvatar.image}); profileAvatar.reset(profileAvatar.image, state.settings.nickname); }
     await saveSettings();
     const groups = (await call("list_saved_groups")).filter((group) => group.status === "connected");
     const nickname = senderNickname();

@@ -74,6 +74,18 @@ pub(crate) async fn create_group(
 }
 
 #[tauri::command]
+pub(crate) async fn personal_avatar(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    Ok(state.groups.personal_avatar().await)
+}
+#[tauri::command]
+pub(crate) async fn set_personal_avatar(
+    state: State<'_, AppState>,
+    image: Option<String>,
+) -> Result<(), String> {
+    state.groups.set_personal_avatar(image).await
+}
+
+#[tauri::command]
 pub(crate) async fn group_settings(
     state: State<'_, AppState>,
     group_id: String,
@@ -403,6 +415,7 @@ pub(crate) async fn get_members(
         .await
         .into_iter()
         .map(|member| MemberView {
+            avatar: member.avatar,
             device_id: id(member.device_id.0),
             online: member.online,
             nickname: member.nickname,

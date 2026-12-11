@@ -140,7 +140,7 @@ private fun MessageBubble(entry: ChatEntry, online: Boolean, group: GroupView, s
     val name = member?.name ?: if (entry.own) group.config.nickname else entry.sender
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp,
         if (entry.own) Alignment.End else Alignment.Start)) {
-        if (!entry.own) Initial(name)
+        if (!entry.own) Initial(name, member?.avatar)
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = if (entry.own) Alignment.End else Alignment.Start) {
             Text("${entry.sender} · ${clock.format(Date(entry.time))}", style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant)
@@ -193,6 +193,6 @@ private fun MessageBubble(entry: ChatEntry, online: Boolean, group: GroupView, s
                 }
             }
         }
-        if (entry.own) Initial(name)
+        if (entry.own) Initial(name, member?.avatar)
     }
 }

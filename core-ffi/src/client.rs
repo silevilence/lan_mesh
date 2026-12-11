@@ -21,6 +21,7 @@ pub(crate) struct OpenGroup {
     device_id: DeviceId,
     cache: PathBuf,
     settings_dir: Option<PathBuf>,
+    avatar: Option<lan_mesh::Avatar>,
     nickname: String,
 }
 
@@ -51,6 +52,13 @@ impl Client {
         let (session, mut receiver) = Session::leaf_with_inbox(options.device_id, options.group_id);
         if let Some(dir) = options.settings_dir {
             session.load_settings(&dir, None)?;
+        }
+        if let Some(avatar) = options.avatar {
+            // A disconnected Android Leaf still records its local profile before dialing.
+            match session.announce_avatar(&avatar).await {
+                Ok(()) | Err(lan_mesh::NetworkError::ChannelClosed) => (),
+                Err(err) => return Err(err.into()),
+            }
         }
         if let Some(settings) = session.group_settings() {
             emit(json!({"type":"group_settings","settings":settings}))?;
@@ -112,7 +120,9 @@ impl Client {
                                 "name":payload.sender_nickname,"content":payload.content,"time":header.timestamp_ms
                             })
                         }
-                        Message::Heartbeat { payload, .. } if payload.settings.is_some() => json!({"type":"group_settings","settings":leaf.group_settings()}),
+                        Message::Heartbeat { payload, .. } if payload.settings.is_some() => {
+                            json!({"type":"group_settings","settings":leaf.group_settings()})
+                        }
                         Message::MemberChanged { .. } => json!({"type":"members"}),
                         _ => continue,
                     },
@@ -145,7 +155,7 @@ impl Client {
             .into_iter()
             .map(|m| {
                 json!({
-                    "id":m.device_id, "name":m.nickname, "online":m.online
+                    "id":m.device_id, "avatar":m.avatar, "name":m.nickname, "online":m.online
                 })
             })
             .collect::<Vec<_>>();

@@ -111,6 +111,8 @@ pub enum MemberChange {
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct MemberChangedPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<crate::Avatar>,
     pub device_id: DeviceId,
     pub change: MemberChange,
     #[serde(default)]

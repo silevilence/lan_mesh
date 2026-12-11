@@ -398,13 +398,23 @@ impl SessionInner {
     }
 
     pub(super) async fn sync_members_to_neighbor(&self, neighbor_id: NeighborId) {
-        let members: Vec<_> = self
+        let mut members: Vec<_> = self
             .members
             .lock()
             .await
             .iter()
             .map(|(device_id, member)| (*device_id, member.online, member.nickname.clone()))
             .collect();
+        let known: std::collections::HashSet<_> = members.iter().map(|m| m.0).collect();
+        members.extend(
+            self.avatars
+                .lock()
+                .unwrap()
+                .entries
+                .keys()
+                .filter(|id| !known.contains(id))
+                .map(|id| (*id, false, None)),
+        );
         for (device_id, online, nickname) in members {
             let change = if online {
                 MemberChange::Online

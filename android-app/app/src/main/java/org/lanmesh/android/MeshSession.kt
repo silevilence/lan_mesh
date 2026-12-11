@@ -38,7 +38,7 @@ internal data class GroupConfig(
     }
 }
 
-internal data class Member(val id: UUID, val name: String, val online: Boolean)
+internal data class Member(val id: UUID, val name: String, val online: Boolean, val avatar: String? = null)
 internal data class FoundRelay(val group: UUID, val name: String, val address: String)
 
 internal class MeshSession private constructor(private val handle: Long) {
@@ -47,7 +47,7 @@ internal class MeshSession private constructor(private val handle: Long) {
         List(rows.length()) {
             val item = rows.getJSONObject(it)
             val id = UUID.fromString(item.getString("id"))
-            Member(id, item.nullableString("name") ?: id.toString().take(8), item.getBoolean("online"))
+            Member(id, item.nullableString("name") ?: id.toString().take(8), item.getBoolean("online"), item.nullableString("avatar"))
         }
     }
 
@@ -68,6 +68,9 @@ internal class MeshSession private constructor(private val handle: Long) {
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) { Native.call(handle, request("disconnect").toString()); Unit }
+    suspend fun avatar(value: PersonalAvatar) = withContext(Dispatchers.IO) {
+        Native.call(handle, request("avatar").put("avatar", value.json()).toString()); Unit
+    }
     suspend fun rename(name: String) = withContext(Dispatchers.IO) {
         Native.call(handle, request("rename").put("name", name).toString()); Unit
     }
@@ -79,8 +82,8 @@ internal class MeshSession private constructor(private val handle: Long) {
     companion object {
         private fun request(type: String) = JSONObject().put("type", type)
 
-        suspend fun open(config: GroupConfig, cache: File, settingsDir: File = cache, listener: MeshListener): MeshSession =
-            withContext(Dispatchers.IO) { MeshSession(Native.open(config.json().put("cache", cache.absolutePath).put("settings_dir", settingsDir.absolutePath).toString(), listener)) }
+        suspend fun open(config: GroupConfig, cache: File, settingsDir: File = cache, avatar: PersonalAvatar? = null, listener: MeshListener): MeshSession =
+            withContext(Dispatchers.IO) { MeshSession(Native.open(config.json().put("cache", cache.absolutePath).put("settings_dir", settingsDir.absolutePath).put("avatar", avatar?.json()).toString(), listener)) }
 
         suspend fun discover(): List<FoundRelay> = withContext(Dispatchers.IO) {
             val rows = JSONArray(Native.call(0, request("discover").toString()))

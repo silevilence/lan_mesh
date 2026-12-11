@@ -1,3 +1,5 @@
+mod profile;
+use profile::*;
 mod leaf;
 mod transport;
 use transport::*;
@@ -138,6 +140,7 @@ pub struct NeighborSnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemberSnapshot {
+    pub avatar: Option<String>,
     pub device_id: DeviceId,
     pub online: bool,
     pub nickname: Option<String>,
@@ -174,6 +177,7 @@ struct SessionInner {
     config: ConnectionConfig,
     neighbors: Mutex<HashMap<NeighborId, NeighborConnection>>,
     listen_port: std::sync::atomic::AtomicU16,
+    avatars: std::sync::Mutex<crate::avatar::Avatars>,
     settings: std::sync::Mutex<crate::settings::SettingsStore>,
     seen_messages: Mutex<HashMap<MessageId, Instant>>,
     #[cfg(all(feature = "relay", not(target_os = "android")))]
@@ -285,6 +289,7 @@ impl Session {
                 config,
                 neighbors: Mutex::new(HashMap::new()),
                 listen_port: Default::default(),
+                avatars: Default::default(),
                 settings: Default::default(),
                 seen_messages: Mutex::new(HashMap::new()),
                 #[cfg(all(feature = "relay", not(target_os = "android")))]
@@ -323,46 +328,6 @@ impl Session {
                 Err(err)
             }
         }
-    }
-
-    pub fn load_settings(
-        &self,
-        directory: &std::path::Path,
-        owner: Option<crate::OwnerKey>,
-    ) -> io::Result<()> {
-        *self.inner.settings.lock().unwrap() = crate::settings::SettingsStore::open(
-            directory,
-            self.inner.group_id,
-            self.device_id(),
-            owner,
-        )?;
-        Ok(())
-    }
-
-    pub fn group_settings(&self) -> Option<crate::GroupSettings> {
-        self.inner
-            .settings
-            .lock()
-            .unwrap()
-            .current
-            .as_ref()
-            .map(|s| s.settings.clone())
-    }
-
-    pub async fn update_group_settings(
-        &self,
-        max_relays: u8,
-        avatar: Option<String>,
-    ) -> Result<(), NetworkError> {
-        self.inner.settings.lock().unwrap().update(
-            self.inner.group_id,
-            self.device_id(),
-            max_relays,
-            avatar,
-        )?;
-        self.inner
-            .broadcast_message(settings_message(&self.inner))
-            .await
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
@@ -469,54 +434,6 @@ impl Session {
             ))
             .await?;
         Ok(message_id)
-    }
-
-    pub fn member_changed_message(&self, device_id: DeviceId, change: MemberChange) -> Message {
-        member_changed_message(&self.inner, device_id, change, None)
-    }
-
-    pub async fn announce_member_change(
-        &self,
-        device_id: DeviceId,
-        change: MemberChange,
-    ) -> Result<(), NetworkError> {
-        self.inner
-            .apply_member_change(device_id, change, None)
-            .await;
-        self.inner
-            .broadcast_message(member_changed_message(&self.inner, device_id, change, None))
-            .await
-    }
-
-    pub async fn announce_nickname(&self, nickname: Option<String>) -> Result<(), NetworkError> {
-        self.inner
-            .apply_member_change(
-                self.inner.device_id,
-                MemberChange::Online,
-                Some(nickname.clone()),
-            )
-            .await;
-        self.inner
-            .broadcast_message(member_changed_message(
-                &self.inner,
-                self.inner.device_id,
-                MemberChange::Online,
-                Some(nickname),
-            ))
-            .await
-    }
-
-    pub async fn members(&self) -> Vec<MemberSnapshot> {
-        let members = self.inner.members.lock().await;
-        members
-            .iter()
-            .map(|(device_id, member)| MemberSnapshot {
-                device_id: *device_id,
-                online: member.online,
-                nickname: member.nickname.clone(),
-                last_seen_elapsed: member.last_seen.elapsed(),
-            })
-            .collect()
     }
 
     pub async fn connected_relay_address(&self) -> Option<SocketAddr> {
@@ -801,6 +718,15 @@ impl SessionInner {
                 if payload.device_id == self.device_id {
                     return Ok(());
                 }
+                let avatar_changed = if let Some(value) = &payload.avatar {
+                    self.avatars
+                        .lock()
+                        .unwrap()
+                        .apply(payload.device_id, value)?
+                } else {
+                    false
+                };
+                let _ = avatar_changed;
                 self.apply_member_change(
                     payload.device_id,
                     payload.change,
@@ -817,7 +743,8 @@ impl SessionInner {
                         )
                         .await;
                     }
-                    if header.source_device_id == payload.device_id
+                    if avatar_changed
+                        || header.source_device_id == payload.device_id
                         || payload.change == MemberChange::Offline
                     {
                         self.flood_message(Some(neighbor_id), message).await?;
@@ -960,47 +887,6 @@ fn message_header(message: &Message) -> &MessageHeader {
     }
 }
 
-fn settings_message(session: &SessionInner) -> Message {
-    let mut message = heartbeat_message(session);
-    if let Message::Heartbeat { payload, .. } = &mut message {
-        payload.settings = session.settings.lock().unwrap().current.clone();
-    }
-    message
-}
-
-fn heartbeat_message(session: &SessionInner) -> Message {
-    let timestamp_ms = now_timestamp_ms();
-    Message::Heartbeat {
-        header: MessageHeader {
-            message_id: MessageId::new(),
-            group_id: session.group_id,
-            source_device_id: session.device_id,
-            target: MessageTarget::Broadcast,
-            ttl: 1,
-            hop_count: 0,
-            timestamp_ms,
-        },
-        payload: HeartbeatPayload {
-            listen_port: std::num::NonZeroU16::new(
-                session
-                    .listen_port
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            )
-            .map(|port| port.get()),
-            settings: None,
-            settings_revision: session
-                .settings
-                .lock()
-                .unwrap()
-                .current
-                .as_ref()
-                .map_or(0, |s| s.settings.revision),
-            device_id: session.device_id,
-            timestamp_ms,
-        },
-    }
-}
-
 fn text_message(
     session: &SessionInner,
     message_id: MessageId,
@@ -1021,31 +907,6 @@ fn text_message(
         payload: TextPayload {
             content,
             sender_nickname,
-        },
-    }
-}
-
-fn member_changed_message(
-    session: &SessionInner,
-    device_id: DeviceId,
-    change: MemberChange,
-    nickname_update: Option<Option<String>>,
-) -> Message {
-    Message::MemberChanged {
-        header: MessageHeader {
-            message_id: MessageId::new(),
-            group_id: session.group_id,
-            source_device_id: session.device_id,
-            target: MessageTarget::Broadcast,
-            ttl: 8,
-            hop_count: 0,
-            timestamp_ms: now_timestamp_ms(),
-        },
-        payload: MemberChangedPayload {
-            device_id,
-            change,
-            nickname: nickname_update.clone().flatten(),
-            nickname_updated: nickname_update.is_some(),
         },
     }
 }

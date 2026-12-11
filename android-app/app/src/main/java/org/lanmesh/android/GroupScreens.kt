@@ -15,6 +15,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +60,8 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                             OutlinedTextField(name, { name = it }, label = { Text("我的昵称") }, singleLine = true)
                             Button(enabled = name.isNotBlank() && name.trim() != profile.name,
                                 onClick = { service.setNickname(name) }) { Text("保存昵称") }
+                            val avatar by service.personalAvatar.collectAsStateWithLifecycle()
+                            AvatarSettings(name, avatar.image, service::setAvatar)
                             NetworkRecognition(service)
                             UpdateSettings(service.updates)
                             ConnectionSettings(batteryRestricted, batterySettings, notificationsEnabled, notificationSettings)
@@ -121,7 +125,16 @@ private fun FilledTonalCard(title: String, detail: String, state: String, select
 }
 
 @Composable
-internal fun Initial(name: String) {
+internal fun Initial(name: String, image: String? = null) {
+    val bitmap = remember(image) { image?.let { encoded ->
+        runCatching { val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+    } }
+    if (bitmap != null) {
+        androidx.compose.foundation.Image(bitmap, contentDescription = null,
+            modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)))
+        return
+    }
     Box(Modifier.size(42.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center) {
         Text(name.takeIf { it.isNotEmpty() }?.let { String(Character.toChars(it.codePointAt(0))).uppercase() } ?: "#", color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -319,7 +332,7 @@ internal fun MemberList(group: GroupView, select: ((Member) -> Unit)? = null) {
             key = { it.id.toString() }) { member ->
             val me = member.id == group.config.deviceId
             ListItem(modifier = if (select != null && !me) Modifier.clickable { select(member) } else Modifier,
-                leadingContent = { Initial(member.name) },
+                leadingContent = { Initial(member.name, member.avatar) },
                 headlineContent = { Text(if (me) "${member.name}（我）" else member.name) },
                 supportingContent = { Text(member.id.toString(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingContent = { Column(horizontalAlignment = Alignment.End) {

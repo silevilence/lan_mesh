@@ -48,6 +48,8 @@ pub(crate) enum GroupAvailability {
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct PersistedGroupsFile {
     #[serde(default)]
+    avatar: Option<lan_mesh_core::Avatar>,
+    #[serde(default)]
     relay_disabled: bool,
     #[serde(default)]
     groups: Vec<PersistedGroup>,
@@ -98,6 +100,31 @@ impl GroupStore {
 
     pub(crate) async fn globally_disabled(&self) -> bool {
         self.inner.file.lock().await.relay_disabled
+    }
+
+    pub(crate) async fn avatar(&self) -> Option<lan_mesh_core::Avatar> {
+        self.inner.file.lock().await.avatar.clone()
+    }
+
+    pub(crate) async fn set_avatar(
+        &self,
+        image: Option<String>,
+    ) -> Result<lan_mesh_core::Avatar, String> {
+        if image
+            .as_deref()
+            .is_some_and(|v| !lan_mesh_core::valid_avatar(v))
+        {
+            return Err("无效的头像缩图".into());
+        }
+        let mut file = self.inner.file.lock().await;
+        let mut next = file.clone();
+        let revision = lan_mesh_core::now_timestamp_ms()
+            .max(file.avatar.as_ref().map_or(1, |a| a.revision + 1));
+        let avatar = lan_mesh_core::Avatar { revision, image };
+        next.avatar = Some(avatar.clone());
+        self.write(&next).await?;
+        *file = next;
+        Ok(avatar)
     }
 
     pub(crate) async fn set_global(&self, disabled: bool) -> Result<(), String> {
