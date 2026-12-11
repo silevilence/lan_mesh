@@ -160,10 +160,6 @@ pub(super) async fn leaf_reconnect_loop(session: Arc<SessionInner>) {
             _ = session.reconnect_now.notified() => {delay = session.config.reconnect_initial_delay;}
             _ = shutdown.wait_for(|closed| *closed) => return,
         }
-        if !session.neighbors.lock().await.is_empty() {
-            delay = session.config.reconnect_initial_delay;
-            continue;
-        }
 
         let target = session.leaf_reconnect_target.lock().await.clone();
         let Some(target) = target else {
@@ -171,6 +167,16 @@ pub(super) async fn leaf_reconnect_loop(session: Arc<SessionInner>) {
             continue;
         };
 
+        if session
+            .neighbors
+            .lock()
+            .await
+            .values()
+            .any(|n| session.role == DeviceRole::Leaf || n.peer_addr == target.peer_addr)
+        {
+            delay = session.config.reconnect_initial_delay;
+            continue;
+        }
         let connect = async {
             if target.verify_group {
                 let (stream, group) = identified_stream(target.peer_addr).await?;

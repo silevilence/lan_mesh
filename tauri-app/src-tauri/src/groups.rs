@@ -28,6 +28,9 @@ pub(crate) const RECONNECT_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub(crate) struct GroupSnapshot {
+    pub(crate) relay_disabled: bool,
+    pub(crate) created_here: bool,
+    pub(crate) can_manage: bool,
     pub(crate) device_id: DeviceId,
     pub(crate) group_id: GroupId,
     pub(crate) group_name: String,
@@ -46,7 +49,10 @@ impl From<&PersistedGroup> for GroupSnapshot {
             device_id: group.device_id,
             group_id: group.group_id,
             group_name: group.group_name.clone(),
-            role: group.role,
+            role: group.effective_role(),
+            created_here: group.role == DeviceRole::Relay,
+            can_manage: group.owner_key.is_some(),
+            relay_disabled: group.relay_disabled,
             bind_addr: group.bind_addr.clone(),
             relay_addr: group.relay_addr.clone(),
             local_ip: group.local_ip.clone(),
@@ -126,7 +132,7 @@ struct NetworkSessionFactory(PathBuf);
 impl SessionFactory for NetworkSessionFactory {
     fn establish<'a>(&'a self, group: &'a mut PersistedGroup) -> EstablishFuture<'a> {
         Box::pin(async move {
-            let established = match group.role {
+            let established = match group.effective_role() {
                 DeviceRole::Relay => establish_relay(group).await,
                 DeviceRole::Leaf => establish_leaf(group).await,
             }?;
@@ -209,6 +215,8 @@ impl Groups {
             .or(request.device_id)
             .unwrap_or_else(DeviceId::new);
         let group = PersistedGroup {
+            relay_disabled: existing.as_ref().is_some_and(|g| g.relay_disabled),
+            globally_disabled: false,
             owner_key: existing
                 .as_ref()
                 .and_then(|g| g.owner_key.clone())
@@ -238,6 +246,8 @@ impl Groups {
             .or(request.device_id)
             .unwrap_or_else(DeviceId::new);
         let group = PersistedGroup {
+            relay_disabled: existing.as_ref().is_some_and(|g| g.relay_disabled),
+            globally_disabled: false,
             owner_key: None,
             device_id,
             group_id: request.group_id,
@@ -301,6 +311,61 @@ impl Groups {
                 }
             }
         }));
+    }
+
+    pub(crate) async fn globally_disabled(&self) -> bool {
+        self.inner.store.globally_disabled().await
+    }
+
+    pub(crate) async fn set_relay_disabled(
+        &self,
+        group_id: Option<GroupId>,
+        disabled: bool,
+    ) -> Result<(), String> {
+        let ids = if let Some(id) = group_id {
+            vec![id]
+        } else {
+            self.inner.store.set_global(disabled).await?;
+            self.inner
+                .store
+                .list()
+                .await
+                .into_iter()
+                .map(|g| g.group_id)
+                .collect()
+        };
+        let mut errors = Vec::new();
+        for id in ids {
+            let operation = self.operation_lock(id).await;
+            let _guard = operation.lock().await;
+            let mut group = self.inner.store.find(id).await.ok_or("群组已移除")?;
+            if group_id.is_some() {
+                group.relay_disabled = disabled;
+            }
+            let runtime = self.runtime_if_present(id).await;
+            let desired = group.effective_role();
+            if let Some(rt) = &runtime
+                && rt.session.role() != desired
+                && group.role == DeviceRole::Relay
+                && let Some(addr) = rt.session.connected_relay_address().await
+            {
+                group.relay_addr = Some(addr.to_string());
+            }
+            self.inner.store.upsert(group.clone()).await?;
+            if runtime.is_some_and(|r| r.session.role() == desired) {
+                continue;
+            }
+            self.uninstall_runtime(id).await;
+            if let Err(err) = self.establish_and_commit(group, true).await {
+                errors.push(err);
+            }
+        }
+        self.groups_changed();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
     }
 
     pub(crate) async fn list(&self) -> Vec<GroupSnapshot> {
@@ -388,6 +453,7 @@ impl Groups {
         mut group: PersistedGroup,
         existed: bool,
     ) -> Result<StartedGroup, String> {
+        group.globally_disabled = self.inner.store.globally_disabled().await;
         let established = match self.inner.session_factory.establish(&mut group).await {
             Ok(established) => established,
             Err(error) => {
@@ -590,12 +656,32 @@ async fn establish_relay(group: &mut PersistedGroup) -> Result<EstablishedSessio
     let bind_addr = group
         .bind_addr
         .as_deref()
-        .ok_or_else(|| "saved relay is missing its bind address".to_string())?
+        .unwrap_or("0.0.0.0:0")
         .parse::<SocketAddr>()
         .map_err(|err| format!("invalid saved relay bind address: {err}"))?;
     let (session, local_addr) = Session::create_group(group.device_id, group.group_id, bind_addr)
         .await
         .map_err(err_string)?;
+    let neighbor_id = if group.role == DeviceRole::Leaf {
+        let addr = group
+            .relay_addr
+            .as_deref()
+            .ok_or("缺少中继地址")?
+            .parse::<SocketAddr>()
+            .map_err(err_string)?;
+        match session
+            .connect(addr, parse_optional_ip(group.local_ip.clone())?)
+            .await
+        {
+            Ok(id) => Some(id),
+            Err(err) => {
+                session.destroy().await;
+                return Err(err_string(err));
+            }
+        }
+    } else {
+        None
+    };
     let mut started = false;
     let mut last_error = None;
     for (announce_bind, tcp_addr) in announcement_targets(local_addr) {
@@ -620,11 +706,17 @@ async fn establish_relay(group: &mut PersistedGroup) -> Result<EstablishedSessio
     group.bind_addr = Some(local_addr.to_string());
     Ok(EstablishedSession {
         session,
-        neighbor_id: None,
+        neighbor_id,
     })
 }
 
 async fn establish_leaf(group: &PersistedGroup) -> Result<EstablishedSession, String> {
+    if group.relay_addr.is_none() && group.role == DeviceRole::Relay {
+        return Ok(EstablishedSession {
+            session: Session::leaf(group.device_id, group.group_id),
+            neighbor_id: None,
+        });
+    }
     let relay_addr = group
         .relay_addr
         .as_deref()
@@ -643,263 +735,4 @@ async fn establish_leaf(group: &PersistedGroup) -> Result<EstablishedSession, St
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
-
-    struct ScriptedSessionFactory {
-        calls: AtomicUsize,
-        fail: AtomicBool,
-        delay: Duration,
-    }
-
-    impl ScriptedSessionFactory {
-        fn succeeding() -> Arc<Self> {
-            Arc::new(Self {
-                calls: AtomicUsize::new(0),
-                fail: AtomicBool::new(false),
-                delay: Duration::ZERO,
-            })
-        }
-    }
-
-    impl SessionFactory for ScriptedSessionFactory {
-        fn establish<'a>(&'a self, group: &'a mut PersistedGroup) -> EstablishFuture<'a> {
-            Box::pin(async move {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                if !self.delay.is_zero() {
-                    tokio::time::sleep(self.delay).await;
-                }
-                if self.fail.load(Ordering::SeqCst) {
-                    return Err("scripted connection failure".to_string());
-                }
-                if group.role == DeviceRole::Relay {
-                    group.bind_addr = Some("127.0.0.1:37020".to_string());
-                }
-                Ok(EstablishedSession {
-                    session: Session::new(group.device_id, group.group_id, group.role),
-                    neighbor_id: (group.role == DeviceRole::Leaf).then(NeighborId::new),
-                })
-            })
-        }
-    }
-
-    fn test_groups(factory: Arc<dyn SessionFactory>) -> (Groups, PathBuf) {
-        let directory =
-            std::env::temp_dir().join(format!("lan-mesh-groups-{}", uuid::Uuid::new_v4()));
-        let groups = Groups::with_factory(GroupStore::load(directory.join("groups.json")), factory);
-        (groups, directory)
-    }
-
-    fn leaf_request(group_id: GroupId, device_id: Option<DeviceId>) -> JoinLeafRequest {
-        JoinLeafRequest {
-            device_id,
-            group_id,
-            group_name: "测试群组".to_string(),
-            relay_addr: "127.0.0.1:9000".parse().unwrap(),
-            local_ip: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_first_join_does_not_create_a_saved_group() {
-        let factory = ScriptedSessionFactory::succeeding();
-        factory.fail.store(true, Ordering::SeqCst);
-        let (groups, directory) = test_groups(factory);
-        let group_id = GroupId::new();
-        assert!(
-            groups
-                .join_leaf(leaf_request(group_id, None))
-                .await
-                .is_err()
-        );
-        assert!(groups.list().await.is_empty());
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-
-    #[tokio::test]
-    async fn rejoining_preserves_saved_identity_and_rejects_a_role_change() {
-        let factory = ScriptedSessionFactory::succeeding();
-        let (groups, directory) = test_groups(factory);
-        let group_id = GroupId::new();
-        let saved_device_id = DeviceId::new();
-        groups
-            .join_leaf(leaf_request(group_id, Some(saved_device_id)))
-            .await
-            .unwrap();
-        let rejoined = groups
-            .join_leaf(leaf_request(group_id, Some(DeviceId::new())))
-            .await
-            .unwrap();
-        assert_eq!(rejoined.snapshot.device_id, saved_device_id);
-        assert!(
-            groups
-                .create_relay(CreateRelayRequest {
-                    owner_key: None,
-                    device_id: None,
-                    group_id,
-                    group_name: "角色冲突".to_string(),
-                    bind_addr: "127.0.0.1:0".parse().unwrap(),
-                })
-                .await
-                .is_err()
-        );
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-
-    #[tokio::test]
-    async fn failed_restore_keeps_the_group_and_marks_it_unreachable() {
-        let factory = ScriptedSessionFactory::succeeding();
-        factory.fail.store(true, Ordering::SeqCst);
-        let (groups, directory) = test_groups(factory);
-        let group = PersistedGroup {
-            owner_key: None,
-            device_id: DeviceId::new(),
-            group_id: GroupId::new(),
-            group_name: "不可达群组".to_string(),
-            role: DeviceRole::Leaf,
-            bind_addr: None,
-            relay_addr: Some("127.0.0.1:9000".to_string()),
-            local_ip: None,
-            status: GroupAvailability::Connected,
-            last_error: None,
-            last_error_at_ms: None,
-        };
-        groups.inner.store.upsert(group.clone()).await.unwrap();
-        assert!(groups.retry(group.group_id).await.is_err());
-        let saved = groups.snapshot(group.group_id).await.unwrap();
-        assert_eq!(saved.device_id, group.device_id);
-        assert_eq!(saved.role, DeviceRole::Leaf);
-        assert_eq!(saved.availability, GroupAvailability::Unreachable);
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-
-    #[tokio::test]
-    async fn concurrent_retries_establish_one_runtime() {
-        let factory = Arc::new(ScriptedSessionFactory {
-            calls: AtomicUsize::new(0),
-            fail: AtomicBool::new(false),
-            delay: Duration::from_millis(25),
-        });
-        let (groups, directory) = test_groups(factory.clone());
-        let group = PersistedGroup {
-            owner_key: None,
-            device_id: DeviceId::new(),
-            group_id: GroupId::new(),
-            group_name: "并发恢复".to_string(),
-            role: DeviceRole::Leaf,
-            bind_addr: None,
-            relay_addr: Some("127.0.0.1:9000".to_string()),
-            local_ip: None,
-            status: GroupAvailability::Unreachable,
-            last_error: Some("offline".to_string()),
-            last_error_at_ms: None,
-        };
-        groups.inner.store.upsert(group.clone()).await.unwrap();
-        let (first, second) =
-            tokio::join!(groups.retry(group.group_id), groups.retry(group.group_id));
-        assert!(first.is_ok());
-        assert!(second.is_ok());
-        assert_eq!(factory.calls.load(Ordering::SeqCst), 1);
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-
-    #[tokio::test]
-    async fn missing_runtime_marks_a_saved_group_unreachable() {
-        let factory = ScriptedSessionFactory::succeeding();
-        let (groups, directory) = test_groups(factory);
-        let group = PersistedGroup {
-            owner_key: None,
-            device_id: DeviceId::new(),
-            group_id: GroupId::new(),
-            group_name: "运行时缺失".to_string(),
-            role: DeviceRole::Leaf,
-            bind_addr: None,
-            relay_addr: Some("127.0.0.1:9000".to_string()),
-            local_ip: None,
-            status: GroupAvailability::Connected,
-            last_error: None,
-            last_error_at_ms: None,
-        };
-        groups.inner.store.upsert(group.clone()).await.unwrap();
-
-        assert!(groups.runtime(group.group_id).await.is_err());
-        assert_eq!(
-            groups.snapshot(group.group_id).await.unwrap().availability,
-            GroupAvailability::Unreachable
-        );
-
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-
-    #[tokio::test]
-    async fn removing_one_group_leaves_other_runtimes_available() {
-        let factory = ScriptedSessionFactory::succeeding();
-        let (groups, directory) = test_groups(factory);
-        let first = GroupId::new();
-        let second = GroupId::new();
-        groups.join_leaf(leaf_request(first, None)).await.unwrap();
-        groups.join_leaf(leaf_request(second, None)).await.unwrap();
-
-        groups.remove(first).await.unwrap();
-
-        assert!(groups.runtime(first).await.is_err());
-        assert!(groups.runtime(second).await.is_ok());
-        assert_eq!(groups.list().await.len(), 1);
-
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-
-    #[tokio::test]
-    async fn persistence_failure_rolls_back_a_new_runtime_and_record() {
-        let directory =
-            std::env::temp_dir().join(format!("lan-mesh-groups-{}", uuid::Uuid::new_v4()));
-        tokio::fs::create_dir_all(&directory).await.unwrap();
-        let blocked_parent = directory.join("not-a-directory");
-        tokio::fs::write(&blocked_parent, b"file").await.unwrap();
-        let factory = ScriptedSessionFactory::succeeding();
-        let groups = Groups::with_factory(
-            GroupStore::load(blocked_parent.join("groups.json")),
-            factory,
-        );
-        let group_id = GroupId::new();
-
-        assert!(
-            groups
-                .join_leaf(leaf_request(group_id, None))
-                .await
-                .is_err()
-        );
-        assert!(groups.list().await.is_empty());
-        assert!(groups.runtime_if_present(group_id).await.is_none());
-
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-
-    #[tokio::test]
-    async fn lifecycle_outcomes_cross_the_same_event_seam_as_the_tauri_adapter() {
-        let factory = ScriptedSessionFactory::succeeding();
-        let (groups, directory) = test_groups(factory);
-        let mut events = groups.subscribe();
-
-        groups
-            .join_leaf(leaf_request(GroupId::new(), None))
-            .await
-            .unwrap();
-
-        assert!(matches!(
-            events.recv().await.unwrap(),
-            GroupEvent::GroupsChanged
-        ));
-
-        groups.shutdown().await;
-        let _ = tokio::fs::remove_dir_all(directory).await;
-    }
-}
+mod tests;

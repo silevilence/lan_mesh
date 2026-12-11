@@ -22,6 +22,9 @@ pub(crate) struct SessionResponse {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct SavedGroupView {
+    pub(crate) created_here: bool,
+    pub(crate) relay_disabled: bool,
+    pub(crate) can_manage: bool,
     pub(crate) device_id: String,
     pub(crate) group_id: String,
     pub(crate) group_name: String,
@@ -147,6 +150,9 @@ pub(crate) struct UpdatePackageReadyEvent {
 
 pub(crate) fn saved_group_view(group: GroupSnapshot) -> SavedGroupView {
     SavedGroupView {
+        created_here: group.created_here,
+        relay_disabled: group.relay_disabled,
+        can_manage: group.can_manage,
         device_id: id(group.device_id.0),
         group_id: id(group.group_id.0),
         group_name: group.group_name,

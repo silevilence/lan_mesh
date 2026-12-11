@@ -53,7 +53,7 @@ export function setupGroupForms({ state, call, setSession, renderSessionList, lo
 
   function relayState(relay) {
     const saved = state.savedGroups.find((group) => group.group_id === relay.group_id);
-    if (saved?.role === "relay") return "own";
+    if (saved?.created_here) return "own";
     return saved?.status === "connected" ? "joined" : "available";
   }
 

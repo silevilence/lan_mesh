@@ -7,6 +7,10 @@ use tokio::sync::Mutex;
 /// a fresh `Session` is created whenever the application restores this record.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PersistedGroup {
+    #[serde(default)]
+    pub(crate) relay_disabled: bool,
+    #[serde(skip)]
+    pub(crate) globally_disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) owner_key: Option<lan_mesh_core::OwnerKey>,
     pub(crate) device_id: DeviceId,
@@ -23,6 +27,16 @@ pub(crate) struct PersistedGroup {
     pub(crate) last_error_at_ms: Option<u64>,
 }
 
+impl PersistedGroup {
+    pub(crate) fn effective_role(&self) -> DeviceRole {
+        if self.relay_disabled || self.globally_disabled {
+            DeviceRole::Leaf
+        } else {
+            DeviceRole::Relay
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GroupAvailability {
@@ -31,8 +45,10 @@ pub(crate) enum GroupAvailability {
     Unreachable,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct PersistedGroupsFile {
+    #[serde(default)]
+    relay_disabled: bool,
     #[serde(default)]
     groups: Vec<PersistedGroup>,
 }
@@ -44,7 +60,7 @@ pub(crate) struct GroupStore {
 
 struct GroupStoreInner {
     path: PathBuf,
-    groups: Mutex<Vec<PersistedGroup>>,
+    file: Mutex<PersistedGroupsFile>,
 }
 
 impl GroupStore {
@@ -52,40 +68,58 @@ impl GroupStore {
         let groups = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<PersistedGroupsFile>(&bytes).ok())
-            .map(|file| file.groups)
             .unwrap_or_default();
         Self {
             inner: Arc::new(GroupStoreInner {
                 path,
-                groups: Mutex::new(groups),
+                file: Mutex::new(groups),
             }),
         }
     }
 
     pub(crate) async fn list(&self) -> Vec<PersistedGroup> {
-        self.inner.groups.lock().await.clone()
+        let file = self.inner.file.lock().await;
+        file.groups
+            .iter()
+            .cloned()
+            .map(|mut group| {
+                group.globally_disabled = file.relay_disabled;
+                group
+            })
+            .collect()
     }
 
     pub(crate) async fn find(&self, group_id: GroupId) -> Option<PersistedGroup> {
-        self.inner
-            .groups
-            .lock()
+        self.list()
             .await
-            .iter()
-            .find(|group| group.group_id == group_id)
-            .cloned()
+            .into_iter()
+            .find(|g| g.group_id == group_id)
+    }
+
+    pub(crate) async fn globally_disabled(&self) -> bool {
+        self.inner.file.lock().await.relay_disabled
+    }
+
+    pub(crate) async fn set_global(&self, disabled: bool) -> Result<(), String> {
+        let mut file = self.inner.file.lock().await;
+        let mut updated = file.clone();
+        updated.relay_disabled = disabled;
+        self.write(&updated).await?;
+        *file = updated;
+        Ok(())
     }
 
     pub(crate) async fn upsert(&self, group: PersistedGroup) -> Result<(), String> {
-        let mut groups = self.inner.groups.lock().await;
+        let mut groups = self.inner.file.lock().await;
         let mut updated = groups.clone();
         if let Some(existing) = updated
+            .groups
             .iter_mut()
             .find(|item| item.group_id == group.group_id)
         {
             *existing = group;
         } else {
-            updated.push(group);
+            updated.groups.push(group);
         }
         self.write(&updated).await?;
         *groups = updated;
@@ -98,9 +132,10 @@ impl GroupStore {
         status: GroupAvailability,
         last_error: Option<String>,
     ) -> Result<(), String> {
-        let mut groups = self.inner.groups.lock().await;
+        let mut groups = self.inner.file.lock().await;
         let mut updated = groups.clone();
         let group = updated
+            .groups
             .iter_mut()
             .find(|group| group.group_id == group_id)
             .ok_or_else(|| "saved group not found".to_string())?;
@@ -115,15 +150,15 @@ impl GroupStore {
     }
 
     pub(crate) async fn remove(&self, group_id: GroupId) -> Result<(), String> {
-        let mut groups = self.inner.groups.lock().await;
+        let mut groups = self.inner.file.lock().await;
         let mut updated = groups.clone();
-        updated.retain(|group| group.group_id != group_id);
+        updated.groups.retain(|group| group.group_id != group_id);
         self.write(&updated).await?;
         *groups = updated;
         Ok(())
     }
 
-    async fn write(&self, groups: &[PersistedGroup]) -> Result<(), String> {
+    async fn write(&self, file: &PersistedGroupsFile) -> Result<(), String> {
         let parent = self
             .inner
             .path
@@ -132,10 +167,8 @@ impl GroupStore {
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|err| format!("failed to create group storage directory: {err}"))?;
-        let contents = serde_json::to_vec_pretty(&PersistedGroupsFile {
-            groups: groups.to_vec(),
-        })
-        .map_err(|err| format!("failed to serialize groups: {err}"))?;
+        let contents = serde_json::to_vec_pretty(file)
+            .map_err(|err| format!("failed to serialize groups: {err}"))?;
         tokio::fs::write(&self.inner.path, contents)
             .await
             .map_err(|err| format!("failed to save groups.json: {err}"))
@@ -153,6 +186,8 @@ mod tests {
         let path = directory.join("groups.json");
         let store = GroupStore::load(path.clone());
         let group = PersistedGroup {
+            relay_disabled: false,
+            globally_disabled: false,
             owner_key: None,
             device_id: DeviceId::new(),
             group_id: GroupId::new(),

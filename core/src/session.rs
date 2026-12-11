@@ -173,6 +173,7 @@ struct SessionInner {
     role: DeviceRole,
     config: ConnectionConfig,
     neighbors: Mutex<HashMap<NeighborId, NeighborConnection>>,
+    listen_port: std::sync::atomic::AtomicU16,
     settings: std::sync::Mutex<crate::settings::SettingsStore>,
     seen_messages: Mutex<HashMap<MessageId, Instant>>,
     #[cfg(all(feature = "relay", not(target_os = "android")))]
@@ -195,6 +196,7 @@ struct Outbound {
 }
 
 struct NeighborConnection {
+    listen_port: Option<u16>,
     peer_addr: SocketAddr,
     device_id: Option<DeviceId>,
     sender: mpsc::UnboundedSender<Outbound>,
@@ -281,6 +283,7 @@ impl Session {
                 role,
                 config,
                 neighbors: Mutex::new(HashMap::new()),
+                listen_port: Default::default(),
                 settings: Default::default(),
                 seen_messages: Mutex::new(HashMap::new()),
                 #[cfg(all(feature = "relay", not(target_os = "android")))]
@@ -299,9 +302,7 @@ impl Session {
         };
         tokio::spawn(timeout_loop(session.inner.clone()));
         tokio::spawn(dedup_cleanup_loop(session.inner.clone()));
-        if role == DeviceRole::Leaf {
-            tokio::spawn(leaf_reconnect_loop(session.inner.clone()));
-        }
+        tokio::spawn(leaf_reconnect_loop(session.inner.clone()));
         session
     }
 
@@ -387,7 +388,7 @@ impl Session {
         let stream = connect_stream(peer_addr, local_ip).await?;
         let neighbor_id = self.inner.register_neighbor(stream).await?;
 
-        if self.inner.role == DeviceRole::Leaf {
+        {
             *self.inner.leaf_reconnect_target.lock().await = Some(ReconnectTarget {
                 verify_group: false,
                 peer_addr,
@@ -517,6 +518,13 @@ impl Session {
             .collect()
     }
 
+    pub async fn connected_relay_address(&self) -> Option<SocketAddr> {
+        self.inner.neighbors.lock().await.values().find_map(|peer| {
+            peer.listen_port
+                .map(|port| SocketAddr::new(peer.peer_addr.ip(), port))
+        })
+    }
+
     pub async fn neighbors(&self) -> Vec<NeighborSnapshot> {
         let neighbors = self.inner.neighbors.lock().await;
         let mut snapshots = Vec::with_capacity(neighbors.len());
@@ -591,6 +599,7 @@ impl SessionInner {
         neighbors.insert(
             neighbor_id,
             NeighborConnection {
+                listen_port: None,
                 peer_addr,
                 device_id: None,
                 sender,
@@ -751,6 +760,11 @@ impl SessionInner {
         }
         match message {
             Message::Heartbeat { payload, .. } => {
+                if header.hop_count == 0
+                    && let Some(peer) = self.neighbors.lock().await.get_mut(&neighbor_id)
+                {
+                    peer.listen_port = payload.listen_port;
+                }
                 let revision = self
                     .settings
                     .lock()
@@ -808,6 +822,8 @@ impl SessionInner {
                 self.handle_route_discovery_response(header, payload)
                     .await?;
             }
+            #[cfg(all(feature = "relay", not(target_os = "android")))]
+            _ if self.role == DeviceRole::Leaf => {}
             #[cfg(all(feature = "relay", not(target_os = "android")))]
             _ => match header.target {
                 MessageTarget::Broadcast => self.flood_message(Some(neighbor_id), message).await?,
@@ -946,6 +962,12 @@ fn heartbeat_message(session: &SessionInner) -> Message {
             timestamp_ms,
         },
         payload: HeartbeatPayload {
+            listen_port: std::num::NonZeroU16::new(
+                session
+                    .listen_port
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )
+            .map(|port| port.get()),
             settings: None,
             settings_revision: session
                 .settings

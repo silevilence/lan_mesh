@@ -23,6 +23,9 @@ impl Session {
 
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
+        self.inner
+            .listen_port
+            .store(local_addr.port(), std::sync::atomic::Ordering::Relaxed);
         tokio::spawn(accept_loop(self.inner.clone(), listener));
         Ok(local_addr)
     }

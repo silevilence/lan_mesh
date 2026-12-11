@@ -86,7 +86,7 @@ async function syncDesktopSettings() {
 const { checkForUpdate, installReceivedUpdate } = setupUpdates({ call, state, formatBytes });
 const timeline = createTimeline({ displayName, saveReceivedFile, installReceivedUpdate });
 const { renderSessionList, renderMembers, renderTransfers, showChat } = createSidebar({
-  state, displayName, routeLabel, openGroup, openDirect, activateSavedGroup, retrySavedGroup,
+  state, call, displayName, routeLabel, openGroup, openDirect, activateSavedGroup, retrySavedGroup,
   deleteSavedGroup, reviewGroup, openJoinDialog: (relay) => openJoinDialog(relay), showIssue,
   reportError, saveReceivedFile, retryTransfer, formatBytes, transferredBytes, transferSpeed, markConversationRead,
 });
@@ -132,7 +132,7 @@ function closeDialog(id) {
 
 function sessionLabel() {
   if (!state.session) return "未连接";
-  return state.session.role === "relay" ? "本机创建的群组" : "已加入群组";
+  return state.savedGroups.find(g => g.group_id === state.session.group_id)?.created_here ? "本机创建的群组" : "已加入群组";
 }
 
 function rememberNickname(deviceId, nickname) {
@@ -235,7 +235,7 @@ async function loadSavedGroups() {
     }
     state.savedGroups = groups;
     const active = groups.find((g) => g.group_id === state.session?.group_id);
-    if (active) updateSessionStatus(active.status);
+    if (active) { Object.assign(state.session, active); updateSessionStatus(active.status); }
     renderSessionList();
     if (active) renderConversation();
   } catch (err) {
@@ -676,9 +676,17 @@ $("open-chat-view").addEventListener("click", () => {
 });
 $("open-settings-view").addEventListener("click", () => {
   navigationVersion++;
+  call("global_relay_disabled").then((value) => { $("global-no-relay").checked = value; }).catch(err => reportError("读取中继设置失败", err));
   state.view = "settings";
   renderAll();
 });
+$("global-no-relay").onchange = async (event) => {
+  const input = event.target;
+  input.disabled = true;
+  try { await call("set_relay_disabled", { groupId: null, disabled: input.checked }); }
+  catch (err) { reportError("切换中继时遇到问题", err); input.checked = await call("global_relay_disabled"); }
+  finally { input.disabled = false; }
+};
 $("save-settings").addEventListener("click", async () => {
   const save = $("save-settings");
   if (save.disabled) return;

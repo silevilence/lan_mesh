@@ -63,7 +63,7 @@ function contactRow(withOptions) {
   return { node, open, options, label };
 }
 
-export function createSidebar({ state, displayName, routeLabel, openGroup, openDirect, activateSavedGroup,
+export function createSidebar({ state, call, displayName, routeLabel, openGroup, openDirect, activateSavedGroup,
   retrySavedGroup, deleteSavedGroup, openJoinDialog, reviewGroup, showIssue, reportError,
   saveReceivedFile, retryTransfer, formatBytes, transferredBytes, transferSpeed, markConversationRead }) {
   const groups = listView($("session-list"));
@@ -97,12 +97,20 @@ export function createSidebar({ state, displayName, routeLabel, openGroup, openD
   function manage(group) {
     if (!group) return;
     managed = group;
+    $("group-no-relay").checked = group.relay_disabled || false;
     $("managed-group").textContent = group.group_name || "群组";
     $("leave-button").textContent = groupExitLabel(group);
     $("review-group").hidden = !state.conversations.has(group.group_id);
     $("group-error").hidden = !group.last_error;
     $("group-options").showModal();
   }
+  $("group-no-relay").onchange = async (event) => {
+    const input = event.target;
+    input.disabled = true;
+    try { await call("set_relay_disabled", { groupId: managed.group_id, disabled: input.checked }); }
+    catch (err) { reportError("切换本群中继时遇到问题", err); }
+    finally { input.disabled = false; }
+  };
   $("chat-options").onclick = () => manage(state.savedGroups.find((g) => g.group_id === state.session?.group_id) || state.session);
   $("group-error").onclick = () => showIssue("连接群组失败 · " + managed.group_name, managed.last_error, "group:" + managed.group_id, managed.last_error_at_ms);
   $("close-options").onclick = () => $("group-options").close();
@@ -130,7 +138,7 @@ export function createSidebar({ state, displayName, routeLabel, openGroup, openD
       const current = state.session?.group_id === group.group_id;
       const reachable = group.status === "connected";
       const name = group.group_name || "群聊";
-      let detail = saved ? (reachable ? (group.role === "relay" ? "我创建的群组" : "已加入的群组") : "连接中断 · 点击重连") : "附近的群组 · 点击加入";
+      let detail = saved ? (reachable ? (group.created_here ? "我创建的群组" : "已加入的群组") : "连接中断 · 点击重连") : "附近的群组 · 点击加入";
       if (state.savedGroups.some((g) => g.group_id !== group.group_id && g.group_name === name)) detail += " · " + group.group_id.slice(0, 8);
       const unread = state.conversations.get(group.group_id)?.unread.size > 0;
       row.open.classList.toggle("unread", unread);

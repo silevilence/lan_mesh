@@ -93,6 +93,8 @@ pub struct UpdatePackagePayload {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct HeartbeatPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<crate::SignedGroupSettings>,
     #[serde(default)]
     pub settings_revision: u64,

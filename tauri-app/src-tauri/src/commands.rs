@@ -68,6 +68,26 @@ pub(crate) async fn create_group(
 }
 
 #[tauri::command]
+pub(crate) async fn global_relay_disabled(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.groups.globally_disabled().await)
+}
+
+#[tauri::command]
+pub(crate) async fn set_relay_disabled(
+    state: State<'_, AppState>,
+    group_id: Option<String>,
+    disabled: bool,
+) -> Result<(), String> {
+    state
+        .groups
+        .set_relay_disabled(
+            group_id.as_deref().map(parse_group_id).transpose()?,
+            disabled,
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn discover_relays(
     bind_addr: String,
     duration_ms: Option<u64>,

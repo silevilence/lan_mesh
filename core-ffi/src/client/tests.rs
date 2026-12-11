@@ -50,6 +50,7 @@ async fn leaf_joins_announced_group_and_sends_to_its_only_relay() {
                 timestamp_ms,
             },
             payload: HeartbeatPayload {
+                listen_port: None,
                 settings: None,
                 settings_revision: 0,
                 device_id: relay,

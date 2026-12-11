@@ -29,6 +29,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::create_group,
+            commands::global_relay_disabled,
+            commands::set_relay_disabled,
             commands::discover_relays,
             commands::join_group,
             commands::close_session,
