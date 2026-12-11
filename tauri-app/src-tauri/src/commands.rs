@@ -34,6 +34,7 @@ pub(crate) async fn create_group(
     group_id: Option<String>,
     group_name: Option<String>,
     bind_addr: String,
+    max_relays: Option<u8>,
 ) -> Result<SessionResponse, String> {
     let device_id = parse_or_new_device_id(device_id)?;
     let (group_id, owner_key) = match group_id.filter(|v| !v.is_empty()) {
@@ -58,6 +59,11 @@ pub(crate) async fn create_group(
         })
         .await?;
 
+    if let Some(limit) = max_relays
+        && limit != DEFAULT_TTL
+    {
+        state.groups.set_max_relays(group_id, limit).await?;
+    }
     Ok(session_response(
         started.snapshot.device_id,
         started.snapshot.group_id,
@@ -65,6 +71,31 @@ pub(crate) async fn create_group(
         started.snapshot.bind_addr,
         started.neighbor_id,
     ))
+}
+
+#[tauri::command]
+pub(crate) async fn group_settings(
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<Option<lan_mesh_core::GroupSettings>, String> {
+    Ok(state
+        .groups
+        .runtime(parse_group_id(&group_id)?)
+        .await?
+        .session()
+        .group_settings())
+}
+
+#[tauri::command]
+pub(crate) async fn set_max_relays(
+    state: State<'_, AppState>,
+    group_id: String,
+    limit: u8,
+) -> Result<(), String> {
+    state
+        .groups
+        .set_max_relays(parse_group_id(&group_id)?, limit)
+        .await
 }
 
 #[tauri::command]

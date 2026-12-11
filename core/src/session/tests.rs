@@ -980,36 +980,4 @@ async fn leaf_inbox_backpressures_and_closes_with_a_stalled_consumer() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn signed_settings_survive_owner_disconnect_and_sync_via_second_relay() {
-    let (group, key) = crate::OwnerKey::generate().unwrap();
-    let owner = Session::new(DeviceId::new(), group, DeviceRole::Relay);
-    let relay = Session::new(DeviceId::new(), group, DeviceRole::Relay);
-    let leaf = Session::leaf(DeviceId::new(), group);
-    let root = tempfile::tempdir().unwrap();
-    owner
-        .load_settings(&root.path().join("owner"), Some(key))
-        .unwrap();
-    relay
-        .load_settings(&root.path().join("relay"), None)
-        .unwrap();
-    let addr = relay.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-    owner.connect(addr, None).await.unwrap();
-    owner.update_group_settings(2, None).await.unwrap();
-    async fn wait_settings(session: &Session) {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            while !session.group_settings().is_some_and(|s| s.max_relays == 2) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-    }
-    wait_settings(&relay).await;
-    owner.destroy().await;
-    leaf.connect(addr, None).await.unwrap();
-    wait_settings(&leaf).await;
-    assert!(relay.update_group_settings(4, None).await.is_err());
-    leaf.destroy().await;
-    relay.destroy().await;
-}
+mod settings;

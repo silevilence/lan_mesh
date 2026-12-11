@@ -289,6 +289,7 @@ private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit
         var name by rememberSaveable { mutableStateOf(group.config.name) }
         AlertDialog(onDismissRequest = { edit = false }, title = { Text("群组设置") },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                group.maxRelays?.let { Text("消息最多经过 ${it} 台中继") }
                 OutlinedTextField(name, { name = it }, label = { Text("本机群名") }, singleLine = true)
             } }, confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
                 service.updateGroup(group.config.groupId, name)

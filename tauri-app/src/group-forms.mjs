@@ -254,6 +254,7 @@ export function setupGroupForms({ state, call, setSession, renderSessionList, lo
       const session = await call("create_group", {
         deviceId: null,
         groupId: null,
+        maxRelays: $("create-relay-limit").valueAsNumber,
         groupName,
         bindAddr: bindAddr(),
       });

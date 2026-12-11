@@ -52,6 +52,9 @@ impl Client {
         if let Some(dir) = options.settings_dir {
             session.load_settings(&dir, None)?;
         }
+        if let Some(settings) = session.group_settings() {
+            emit(json!({"type":"group_settings","settings":settings}))?;
+        }
         let sink = emit.clone();
         let leaf = session.clone();
         let incoming = downloads.clone();
@@ -109,6 +112,7 @@ impl Client {
                                 "name":payload.sender_nickname,"content":payload.content,"time":header.timestamp_ms
                             })
                         }
+                        Message::Heartbeat { payload, .. } if payload.settings.is_some() => json!({"type":"group_settings","settings":leaf.group_settings()}),
                         Message::MemberChanged { .. } => json!({"type":"members"}),
                         _ => continue,
                     },

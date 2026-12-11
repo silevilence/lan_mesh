@@ -150,6 +150,8 @@
       <div class="modal"><div class="modal-head"><h1 id="options-heading">群组管理</h1><button id="close-options" class="ghost" type="button">关闭</button></div>
         <p id="managed-group"></p>
         <label class="check-row"><input id="group-no-relay" type="checkbox" />不要使用本机作为中继（本群）</label>
+        <div id="relay-limit-panel" hidden><label>消息最多经过几台中继<input id="relay-limit" type="number" min="0" max="255" required /></label>
+          <button id="save-relay-limit" type="button">保存中继上限</button></div>
         <button id="review-group" class="secondary" type="button">查看本群聊天和文件</button>
         <button id="group-error" class="secondary" type="button" hidden>查看连接错误</button>
         <button id="leave-button" class="danger" type="button">移除群组</button>
@@ -164,6 +166,7 @@
         <label>群组名称
           <input id="group-name" placeholder="例如：办公室" autofocus autocomplete="off" spellcheck="false" />
         </label>
+        <label>消息最多经过几台中继<input id="create-relay-limit" type="number" min="0" max="255" value="8" required /></label>
         <p class="hint">创建后，复制分享码发给同一局域网里的成员。</p>
         <details><summary>网络设置（可选）</summary>
           <label>允许从哪个网络加入

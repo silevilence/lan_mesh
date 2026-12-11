@@ -22,6 +22,7 @@ import java.util.UUID
 internal data class GroupView(
     val config: GroupConfig,
     val online: Boolean = false,
+    val maxRelays: Int? = null,
     val error: String? = null,
     val members: List<Member> = emptyList(),
     val messages: List<ChatEntry> = emptyList(),
@@ -294,6 +295,7 @@ class MeshService : Service() {
                 change(id) { it.copy(messages = it.messages + entry, unread = incomingUnread(id, entry.peer, it)) }
                 if (reading != (id to entry.peer)) updateNotification()
             }
+            "group_settings" -> change(id) { it.copy(maxRelays = event.getJSONObject("settings").getInt("max_relays")) }
             "members" -> refreshMembers(runtime)
             "warning" -> change(id) { it.copy(error = event.getString("text")) }
         }

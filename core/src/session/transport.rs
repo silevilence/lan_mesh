@@ -42,7 +42,9 @@ pub(super) async fn read_loop(
             Ok(message) => {
                 *last_active.lock().await = Instant::now();
                 let header = message_header(&message);
-                if header.group_id != session.group_id {
+                if header.group_id != session.group_id
+                    || header.hop_count > session.message_limit(&message)
+                {
                     continue;
                 }
                 if !session.mark_seen(header.message_id).await {

@@ -313,6 +313,19 @@ impl Groups {
         }));
     }
 
+    pub(crate) async fn set_max_relays(&self, id: GroupId, limit: u8) -> Result<(), String> {
+        let lock = self.operation_lock(id).await;
+        let _guard = lock.lock().await;
+        let rt = self.runtime(id).await?;
+        let avatar = rt.session.group_settings().and_then(|s| s.avatar);
+        rt.session
+            .update_group_settings(limit, avatar)
+            .await
+            .map_err(err_string)?;
+        self.groups_changed();
+        Ok(())
+    }
+
     pub(crate) async fn globally_disabled(&self) -> bool {
         self.inner.store.globally_disabled().await
     }

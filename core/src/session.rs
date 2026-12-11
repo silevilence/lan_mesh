@@ -221,6 +221,7 @@ struct MemberEntry {
 
 #[cfg(all(feature = "relay", not(target_os = "android")))]
 struct RouteEntry {
+    relay_count: u8,
     next_hop: NeighborId,
     path: Vec<DeviceId>,
     updated_at: Instant,
@@ -713,6 +714,23 @@ impl SessionInner {
             .retain(|_, route| now.duration_since(route.created_at) < MESSAGE_ID_TTL);
     }
 
+    fn relay_limit(&self) -> Option<u8> {
+        self.settings
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .map(|s| s.settings.max_relays)
+    }
+
+    fn message_limit(&self, message: &Message) -> u8 {
+        let wire = message_header(message).ttl;
+        match message {
+            Message::Heartbeat { .. } | Message::MemberChanged { .. } => wire,
+            _ => self.relay_limit().unwrap_or(wire),
+        }
+    }
+
     async fn inject_message(&self, message: Message) -> Result<(), NetworkError> {
         let header = message_header(&message);
         if header.group_id != self.group_id || !self.mark_seen(header.message_id).await {
@@ -755,6 +773,7 @@ impl SessionInner {
                 header.source_device_id,
                 neighbor_id,
                 vec![self.device_id, header.source_device_id],
+                header.hop_count,
             )
             .await;
         }

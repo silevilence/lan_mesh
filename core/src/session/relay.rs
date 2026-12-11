@@ -127,12 +127,6 @@ impl SessionInner {
         message: Message,
     ) -> Result<(), NetworkError> {
         let target = message_header(&message).target.clone();
-        let message = next_hop_message(&message).ok_or_else(|| {
-            NetworkError::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "消息的转发次数已耗尽",
-            ))
-        })?;
         match target {
             MessageTarget::Broadcast => {
                 let writes: Vec<_> = self
@@ -179,6 +173,7 @@ impl SessionInner {
                 .lock()
                 .await
                 .get(&device)
+                .filter(|route| route.relay_count <= self.relay_limit().unwrap_or(u8::MAX))
                 .map(|route| route.next_hop);
             {
                 let neighbors = self.neighbors.lock().await;
@@ -208,7 +203,7 @@ impl SessionInner {
         except: Option<NeighborId>,
         message: &Message,
     ) -> Result<(), NetworkError> {
-        let Some(message) = next_hop_message(message) else {
+        let Some(message) = next_hop_message(message, self.message_limit(message)) else {
             return Ok(());
         };
         self.send_except(except, message).await
@@ -224,11 +219,15 @@ impl SessionInner {
             .lock()
             .await
             .get(&target_device_id)
+            .filter(|route| {
+                u16::from(route.relay_count) + u16::from(message_header(message).hop_count)
+                    < u16::from(self.message_limit(message))
+            })
             .map(|route| route.next_hop);
         let Some(next_hop) = next_hop else {
             return Ok(false);
         };
-        let Some(message) = next_hop_message(message) else {
+        let Some(message) = next_hop_message(message, self.message_limit(message)) else {
             return Ok(true);
         };
         if self.send_message(next_hop, message).await.is_err() {
@@ -262,7 +261,7 @@ impl SessionInner {
             },
         };
         self.mark_seen(message_id).await;
-        self.flood_message(None, &message).await?;
+        self.send_except(None, message).await?;
         Ok(message_id)
     }
 
@@ -300,6 +299,7 @@ impl SessionInner {
             header.source_device_id,
             self.next_hop_from_path(payload.path.as_slice()).await?,
             payload.path.clone(),
+            header.hop_count,
         )
         .await;
         if let MessageTarget::Device { device_id } = header.target {
@@ -317,7 +317,7 @@ impl SessionInner {
                 header: header.clone(),
                 payload: payload.clone(),
             };
-            if let Some(message) = next_hop_message(&message) {
+            if let Some(message) = next_hop_message(&message, self.message_limit(&message)) {
                 self.send_message(reverse.neighbor_id, message).await?;
             }
         }
@@ -360,6 +360,7 @@ impl SessionInner {
             .await
             .entry(member)
             .or_insert_with(|| RouteEntry {
+                relay_count: 1,
                 next_hop: neighbor,
                 path: vec![self.device_id, source, member],
                 updated_at: Instant::now(),
@@ -372,6 +373,7 @@ impl SessionInner {
         target_device_id: DeviceId,
         next_hop: NeighborId,
         path: Vec<DeviceId>,
+        relay_count: u8,
     ) {
         if target_device_id == self.device_id {
             return;
@@ -379,6 +381,7 @@ impl SessionInner {
         self.routes.lock().await.insert(
             target_device_id,
             RouteEntry {
+                relay_count,
                 next_hop,
                 path,
                 updated_at: Instant::now(),
@@ -449,9 +452,9 @@ fn message_header_mut(message: &mut Message) -> &mut MessageHeader {
     }
 }
 
-fn next_hop_message(message: &Message) -> Option<Message> {
+fn next_hop_message(message: &Message, limit: u8) -> Option<Message> {
     let header = message_header(message);
-    if header.hop_count >= header.ttl {
+    if header.hop_count >= limit {
         return None;
     }
     let mut message = message.clone();

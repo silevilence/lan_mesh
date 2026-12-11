@@ -97,6 +97,14 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
   function manage(group) {
     if (!group) return;
     managed = group;
+    $("relay-limit-panel").hidden = true;
+    call("group_settings", { groupId: group.group_id }).then(settings => {
+      if (managed !== group || !settings) return;
+      $("relay-limit").value = settings.max_relays;
+      $("relay-limit").disabled = !group.can_manage;
+      $("save-relay-limit").hidden = !group.can_manage;
+      $("relay-limit-panel").hidden = false;
+    }).catch(err => { if (group.status === "connected") reportError("读取群设置失败", err); });
     $("group-no-relay").checked = group.relay_disabled || false;
     $("managed-group").textContent = group.group_name || "群组";
     $("leave-button").textContent = groupExitLabel(group);
@@ -104,6 +112,12 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
     $("group-error").hidden = !group.last_error;
     $("group-options").showModal();
   }
+  $("save-relay-limit").onclick = async () => {
+    const input = $("relay-limit");
+    if (!input.reportValidity()) return;
+    try { await call("set_max_relays", {groupId: managed.group_id, limit: input.valueAsNumber}); $("group-options").close(); }
+    catch (err) { reportError("保存中继上限失败", err); }
+  };
   $("group-no-relay").onchange = async (event) => {
     const input = event.target;
     input.disabled = true;
