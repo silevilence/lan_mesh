@@ -79,6 +79,10 @@ impl GroupStore {
         }
     }
 
+    pub(crate) fn settings_directory(&self) -> PathBuf {
+        self.inner.path.with_file_name("group-settings")
+    }
+
     pub(crate) async fn list(&self) -> Vec<PersistedGroup> {
         let file = self.inner.file.lock().await;
         file.groups

@@ -22,6 +22,7 @@ pub(crate) struct SessionResponse {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct SavedGroupView {
+    pub(crate) settings: Option<lan_mesh_core::GroupSettings>,
     pub(crate) created_here: bool,
     pub(crate) relay_disabled: bool,
     pub(crate) can_manage: bool,
@@ -151,6 +152,7 @@ pub(crate) struct UpdatePackageReadyEvent {
 
 pub(crate) fn saved_group_view(group: GroupSnapshot) -> SavedGroupView {
     SavedGroupView {
+        settings: group.settings,
         created_here: group.created_here,
         relay_disabled: group.relay_disabled,
         can_manage: group.can_manage,

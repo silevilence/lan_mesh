@@ -15,7 +15,11 @@ async fn signed_settings_survive_owner_disconnect_and_sync_via_second_relay() {
         .unwrap();
     let addr = relay.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
     owner.connect(addr, None).await.unwrap();
-    owner.update_group_settings(2, None).await.unwrap();
+    let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8F8AAAAASUVORK5CYII=";
+    owner
+        .update_group_settings(2, Some(image.into()))
+        .await
+        .unwrap();
     async fn wait_settings(session: &Session) {
         tokio::time::timeout(Duration::from_secs(8), async {
             while !session.group_settings().is_some_and(|s| s.max_relays == 2) {
@@ -29,6 +33,10 @@ async fn signed_settings_survive_owner_disconnect_and_sync_via_second_relay() {
     owner.destroy().await;
     leaf.connect(addr, None).await.unwrap();
     wait_settings(&leaf).await;
+    assert_eq!(
+        leaf.group_settings().unwrap().avatar.as_deref(),
+        Some(image)
+    );
     assert!(relay.update_group_settings(4, None).await.is_err());
     leaf.destroy().await;
     relay.destroy().await;

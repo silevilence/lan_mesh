@@ -330,7 +330,7 @@ function renderConversation() {
   $("send-text").querySelector("button[type=submit]").disabled = disconnected;
   $("attach-file").disabled = disconnected;
   $("peer-title").title = presentation.title;
-  paintAvatar($("chat-avatar"), isGroup ? presentation.title : displayName(state.selected.id), isGroup ? null : memberAvatar(state.selected.id));
+  paintAvatar($("chat-avatar"), isGroup ? presentation.title : displayName(state.selected.id), isGroup ? state.session.settings?.avatar : memberAvatar(state.selected.id));
   $("chat-avatar").classList.toggle("person", !isGroup);
   $("chat-options").hidden = !isGroup;
   $("share-button").classList.toggle("hidden", !isGroup);

@@ -33,6 +33,7 @@ pub fn run() {
             commands::set_personal_avatar,
             commands::group_settings,
             commands::set_max_relays,
+            commands::set_group_avatar,
             commands::global_relay_disabled,
             commands::set_relay_disabled,
             commands::discover_relays,

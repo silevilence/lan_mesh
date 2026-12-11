@@ -28,6 +28,7 @@ pub(crate) const RECONNECT_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub(crate) struct GroupSnapshot {
+    pub(crate) settings: Option<lan_mesh_core::GroupSettings>,
     pub(crate) relay_disabled: bool,
     pub(crate) created_here: bool,
     pub(crate) can_manage: bool,
@@ -49,6 +50,7 @@ impl From<&PersistedGroup> for GroupSnapshot {
             device_id: group.device_id,
             group_id: group.group_id,
             group_name: group.group_name.clone(),
+            settings: None,
             role: group.effective_role(),
             created_here: group.role == DeviceRole::Relay,
             can_manage: group.owner_key.is_some(),
@@ -336,11 +338,21 @@ impl Groups {
         }
     }
 
-    pub(crate) async fn set_max_relays(&self, id: GroupId, limit: u8) -> Result<(), String> {
+    pub(crate) async fn change_settings(
+        &self,
+        id: GroupId,
+        limit: Option<u8>,
+        image: Option<Option<String>>,
+    ) -> Result<(), String> {
         let lock = self.operation_lock(id).await;
         let _guard = lock.lock().await;
         let rt = self.runtime(id).await?;
-        let avatar = rt.session.group_settings().and_then(|s| s.avatar);
+        let current = rt
+            .session
+            .group_settings()
+            .ok_or("群组没有可验证的建群人设置")?;
+        let avatar = image.unwrap_or(current.avatar);
+        let limit = limit.unwrap_or(current.max_relays);
         rt.session
             .update_group_settings(limit, avatar)
             .await
@@ -405,23 +417,36 @@ impl Groups {
     }
 
     pub(crate) async fn list(&self) -> Vec<GroupSnapshot> {
-        self.inner
-            .store
-            .list()
-            .await
-            .iter()
-            .map(GroupSnapshot::from)
-            .collect()
+        let mut result = Vec::new();
+        for group in self.inner.store.list().await {
+            result.push(self.group_snapshot(&group).await);
+        }
+        result
+    }
+
+    async fn group_snapshot(&self, group: &PersistedGroup) -> GroupSnapshot {
+        let mut view = GroupSnapshot::from(group);
+        view.settings = if let Some(rt) = self.runtime_if_present(group.group_id).await {
+            rt.session.group_settings()
+        } else {
+            lan_mesh_core::GroupSettings::cached(
+                &self.inner.store.settings_directory(),
+                group.group_id,
+            )
+            .ok()
+            .flatten()
+        };
+        view
     }
 
     pub(crate) async fn snapshot(&self, group_id: GroupId) -> Result<GroupSnapshot, String> {
-        self.inner
+        let group = self
+            .inner
             .store
             .find(group_id)
             .await
-            .as_ref()
-            .map(GroupSnapshot::from)
-            .ok_or_else(|| "saved group not found".to_string())
+            .ok_or("saved group not found")?;
+        Ok(self.group_snapshot(&group).await)
     }
 
     pub(crate) async fn runtime(&self, group_id: GroupId) -> Result<GroupRuntime, String> {
@@ -573,6 +598,10 @@ impl Groups {
                 Ok(event) => {
                     if !self.is_current(runtime.group_id, generation).await {
                         return;
+                    }
+                    if matches!(&event, SessionEvent::MessageReceived {message: lan_mesh_core::Message::Heartbeat {payload,..},..} if payload.settings.is_some())
+                    {
+                        self.groups_changed();
                     }
                     self.sync_leaf_availability(&runtime, &event).await;
                     let _ = self.inner.events.send(GroupEvent::Session {

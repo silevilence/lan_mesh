@@ -95,7 +95,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                                 val sources = item.unread.keys.joinToString("、") { item.conversationName(it) }
                                 val detail = listOfNotNull(item.config.address, sources.takeIf { it.isNotEmpty() }?.let { "未读：$it" },
                                     item.connectionIssue).joinToString("\n")
-                                FilledTonalCard(item.config.name, detail, status(item)) {
+                                FilledTonalCard(item.config.name, detail, status(item), item.groupAvatar) {
                                     selected = item.config.groupId.toString()
                                     page = "group"
                                 }
@@ -114,11 +114,11 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
 }
 
 @Composable
-private fun FilledTonalCard(title: String, detail: String, state: String, select: () -> Unit) {
+private fun FilledTonalCard(title: String, detail: String, state: String, image: String? = null, select: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(14.dp)) {
         ListItem(modifier = Modifier.clickable(onClick = select),
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            leadingContent = { Initial(title) }, headlineContent = { Text(title, maxLines = 2) },
+            leadingContent = { Initial(title, image) }, headlineContent = { Text(title, maxLines = 2) },
             supportingContent = { Text(detail, maxLines = 3, overflow = TextOverflow.Ellipsis) },
             trailingContent = { Text(state, style = MaterialTheme.typography.labelMedium) })
     }
@@ -154,9 +154,10 @@ internal fun GroupView.conversationName(peer: UUID?): String = if (peer == null)
     members.find { it.id == peer }?.name ?: messages.lastOrNull { it.peer == peer && !it.own }?.sender ?: peer.toString().take(8)
 
 @Composable
-internal fun ScreenTitle(text: String, back: () -> Unit, action: @Composable () -> Unit = {}) {
+internal fun ScreenTitle(text: String, back: () -> Unit, leading: (@Composable () -> Unit)? = null, action: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = back) { Text("返回") }
+        leading?.invoke()
         Text(text, Modifier.weight(1f).padding(horizontal = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleLarge)
         action()
@@ -273,7 +274,7 @@ private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit
         key(peer) { ChatPane(service, group, peer) }
         return
     }
-    ScreenTitle(group.config.name, back) {
+    ScreenTitle(group.config.name, back, leading = { Initial(group.config.name, group.groupAvatar) }) {
         TextButton(onClick = { edit = true }) { Text("群设置") }
         TextButton(onClick = { confirm = true }) { Text("退出群组") }
     }

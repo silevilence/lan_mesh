@@ -23,6 +23,7 @@ internal data class GroupView(
     val config: GroupConfig,
     val online: Boolean = false,
     val maxRelays: Int? = null,
+    val groupAvatar: String? = null,
     val error: String? = null,
     val members: List<Member> = emptyList(),
     val messages: List<ChatEntry> = emptyList(),
@@ -166,7 +167,8 @@ class MeshService : Service() {
         val runtime = GroupRuntime(config)
         val id = config.groupId
         runtimes[id] = runtime
-        current.value += id to GroupView(config)
+        current.value += id to GroupView(config, groupAvatar = prefs.getString("groupAvatar-$id", null),
+            maxRelays = prefs.getInt("maxRelays-$id", -1).takeIf { it >= 0 })
         schedule(runtime, manual)
     }
 
@@ -306,7 +308,13 @@ class MeshService : Service() {
                 change(id) { it.copy(messages = it.messages + entry, unread = incomingUnread(id, entry.peer, it)) }
                 if (reading != (id to entry.peer)) updateNotification()
             }
-            "group_settings" -> change(id) { it.copy(maxRelays = event.getJSONObject("settings").getInt("max_relays")) }
+            "group_settings" -> {
+                val settings = event.getJSONObject("settings")
+                val avatar = settings.nullableString("avatar")
+                val limit = settings.getInt("max_relays")
+                prefs.edit().putString("groupAvatar-$id", avatar).putInt("maxRelays-$id", limit).apply()
+                change(id) { it.copy(groupAvatar = avatar, maxRelays = limit) }
+            }
             "members" -> refreshMembers(runtime)
             "warning" -> change(id) { it.copy(error = event.getString("text")) }
         }

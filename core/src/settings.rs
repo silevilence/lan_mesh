@@ -37,6 +37,11 @@ fn signed_bytes(group: GroupId, settings: &GroupSettings) -> Vec<u8> {
 impl SignedGroupSettings {
     fn valid(&self, group: GroupId) -> bool {
         self.settings.revision > 0
+            && self
+                .settings
+                .avatar
+                .as_deref()
+                .is_none_or(crate::valid_avatar)
             && group_for(&self.public_key) == group
             && signature::UnparsedPublicKey::new(&signature::ED25519, &self.public_key)
                 .verify(&signed_bytes(group, &self.settings), &self.signature)
@@ -84,17 +89,7 @@ impl SettingsStore {
         owner: Option<OwnerKey>,
     ) -> io::Result<Self> {
         let path = dir.join(format!("{}.json", group.0));
-        let current = match std::fs::read(&path) {
-            Ok(bytes) => {
-                let value: SignedGroupSettings = serde_json::from_slice(&bytes)?;
-                if !value.valid(group) {
-                    return Err(io::Error::other("群设置签名无效"));
-                }
-                Some(value)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        let current = read_signed(&path, group)?;
         let mut store = Self {
             current,
             path: Some(path),
@@ -185,5 +180,25 @@ mod tests {
         let mut restored = SettingsStore::open(dir.path(), group, device, Some(key)).unwrap();
         assert_eq!(restored.current, Some(copy));
         restored.update(group, device, 3, None).unwrap();
+    }
+}
+
+fn read_signed(path: &Path, group: GroupId) -> io::Result<Option<SignedGroupSettings>> {
+    Ok(match std::fs::read(path) {
+        Ok(bytes) => {
+            let value: SignedGroupSettings = serde_json::from_slice(&bytes)?;
+            if !value.valid(group) {
+                return Err(io::Error::other("群设置签名无效"));
+            }
+            Some(value)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    })
+}
+
+impl GroupSettings {
+    pub fn cached(directory: &Path, group: GroupId) -> io::Result<Option<Self>> {
+        Ok(read_signed(&directory.join(format!("{}.json", group.0)), group)?.map(|s| s.settings))
     }
 }

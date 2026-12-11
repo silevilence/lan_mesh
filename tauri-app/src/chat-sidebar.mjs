@@ -1,4 +1,4 @@
-import { paintAvatar } from "./avatars.mjs";
+import { avatarEditor, paintAvatar } from "./avatars.mjs";
 import { $, emptyItem } from "./dom.mjs";
 import { groupExitLabel, visibleMembers } from "./ui-model.mjs";
 
@@ -73,6 +73,7 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
   const listButton = $("back-list");
   const back = $("back-chat");
   const nav = [...document.querySelectorAll(".rail-nav button")];
+  const groupAvatar = avatarEditor($("group-avatar-editor"), reportError);
   let managed = null;
 
   function showList() {
@@ -98,9 +99,12 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
   function manage(group) {
     if (!group) return;
     managed = group;
+    $("group-avatar-panel").hidden = true;
     $("relay-limit-panel").hidden = true;
     call("group_settings", { groupId: group.group_id }).then(settings => {
       if (managed !== group || !settings) return;
+      groupAvatar.reset(settings.avatar, group.group_name);
+      $("group-avatar-panel").hidden = !group.can_manage;
       $("relay-limit").value = settings.max_relays;
       $("relay-limit").disabled = !group.can_manage;
       $("save-relay-limit").hidden = !group.can_manage;
@@ -113,6 +117,11 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
     $("group-error").hidden = !group.last_error;
     $("group-options").showModal();
   }
+  $("save-group-avatar").onclick = async () => {
+    if (!groupAvatar.dirty) return;
+    try { await call("set_group_avatar", {groupId: managed.group_id, image: groupAvatar.image}); $("group-options").close(); }
+    catch (err) { reportError("保存群头像失败", err); }
+  };
   $("save-relay-limit").onclick = async () => {
     const input = $("relay-limit");
     if (!input.reportValidity()) return;
@@ -158,7 +167,7 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
       const unread = state.conversations.get(group.group_id)?.unread.size > 0;
       row.open.classList.toggle("unread", unread);
       if (unread) detail = "有未读消息 · " + detail;
-      row.label(name, detail, current && state.selected?.type === "group", "group");
+      row.label(name, detail, current && state.selected?.type === "group", "group", group.settings?.avatar);
       row.options.hidden = !saved;
       row.options.setAttribute("aria-label", "管理群组 " + name);
       row.options.onclick = () => manage(group);

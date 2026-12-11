@@ -62,7 +62,10 @@ pub(crate) async fn create_group(
     if let Some(limit) = max_relays
         && limit != DEFAULT_TTL
     {
-        state.groups.set_max_relays(group_id, limit).await?;
+        state
+            .groups
+            .change_settings(group_id, Some(limit), None)
+            .await?;
     }
     Ok(session_response(
         started.snapshot.device_id,
@@ -99,6 +102,18 @@ pub(crate) async fn group_settings(
 }
 
 #[tauri::command]
+pub(crate) async fn set_group_avatar(
+    state: State<'_, AppState>,
+    group_id: String,
+    image: Option<String>,
+) -> Result<(), String> {
+    state
+        .groups
+        .change_settings(parse_group_id(&group_id)?, None, Some(image))
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn set_max_relays(
     state: State<'_, AppState>,
     group_id: String,
@@ -106,7 +121,7 @@ pub(crate) async fn set_max_relays(
 ) -> Result<(), String> {
     state
         .groups
-        .set_max_relays(parse_group_id(&group_id)?, limit)
+        .change_settings(parse_group_id(&group_id)?, Some(limit), None)
         .await
 }
 

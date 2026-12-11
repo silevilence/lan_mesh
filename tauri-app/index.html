@@ -155,6 +155,14 @@
       <div class="modal"><div class="modal-head"><h1 id="options-heading">群组管理</h1><button id="close-options" class="ghost" type="button">关闭</button></div>
         <p id="managed-group"></p>
         <label class="check-row"><input id="group-no-relay" type="checkbox" />不要使用本机作为中继（本群）</label>
+        <section id="group-avatar-panel" hidden>
+          <div id="group-avatar-editor" class="avatar-editor">
+            <span aria-hidden="true" class="avatar-preview contact-avatar"></span>
+            <label>群头像<input type="file" accept="image/*" /></label>
+            <button class="secondary mini" type="button">清空群头像</button>
+          </div>
+          <button id="save-group-avatar" type="button">保存群头像</button>
+        </section>
         <div id="relay-limit-panel" hidden><label>消息最多经过几台中继<input id="relay-limit" type="number" min="0" max="255" required /></label>
           <button id="save-relay-limit" type="button">保存中继上限</button></div>
         <button id="review-group" class="secondary" type="button">查看本群聊天和文件</button>

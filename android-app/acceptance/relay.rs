@@ -26,10 +26,11 @@ async fn run() -> Result<()> {
         .ok_or("expected emulator UDP redirection port")?
         .parse()?;
     tokio::fs::create_dir_all(&dir).await?;
-    let a = GroupId::new();
+    let (a, owner) = core::OwnerKey::generate()?;
     let b = GroupId::new();
     let (ingress, address_a) = relay(a, "Relay-Alpha").await?;
-    let (peer, _) = relay(a, "Peer-Alpha").await?;
+    let (peer, peer_addr) = relay(a, "Peer-Alpha").await?;
+    peer.load_settings(&dir.join("owner-settings"), Some(owner))?;
     let c = GroupId::new();
     let (gamma, address_c) = relay(c, "Peer-Gamma").await?;
     let (beta, address_b) = relay(b, "Peer-Beta").await?;
@@ -45,7 +46,7 @@ async fn run() -> Result<()> {
             )
             .await?;
     }
-    let details = json!({"portA":address_a.port(),"portB":address_b.port(),
+    let details = json!({"portPeerA":peer_addr.port(),"portA":address_a.port(),"portB":address_b.port(),
         "groupC":c,"portC":address_c.port(),"groupA":a,"groupB":b,"peerA":peer.device_id(),"peerB":beta.device_id()});
     tokio::fs::write(dir.join("relay.json"), details.to_string()).await?;
     println!("{details}");
@@ -75,6 +76,26 @@ async fn serve(dir: &Path, group: GroupId, name: &str, peer: Session) -> Result<
         };
         match message {
             Message::Text { header, payload } if payload.content.starts_with("mesh-test-") => {
+                if name == "Peer-Alpha"
+                    && matches!(
+                        payload.content.as_str(),
+                        "mesh-test-avatar-copy" | "mesh-test-avatar-clear"
+                    )
+                {
+                    let copy = payload.content.ends_with("copy");
+                    let image = if copy {
+                        peer.members()
+                            .await
+                            .into_iter()
+                            .find(|m| m.device_id == header.source_device_id)
+                            .and_then(|m| m.avatar)
+                    } else {
+                        None
+                    };
+                    peer.update_group_settings(if copy { 2 } else { 1 }, image)
+                        .await?;
+                    continue;
+                }
                 if payload.content == "mesh-test-file-checksum" {
                     let path = dir.join("checksum-fixture.txt");
                     tokio::fs::write(&path, b"checksum fixture").await?;
