@@ -79,8 +79,8 @@ internal class MeshSession private constructor(private val handle: Long) {
     companion object {
         private fun request(type: String) = JSONObject().put("type", type)
 
-        suspend fun open(config: GroupConfig, cache: File, listener: MeshListener): MeshSession =
-            withContext(Dispatchers.IO) { MeshSession(Native.open(config.json().put("cache", cache.absolutePath).toString(), listener)) }
+        suspend fun open(config: GroupConfig, cache: File, settingsDir: File = cache, listener: MeshListener): MeshSession =
+            withContext(Dispatchers.IO) { MeshSession(Native.open(config.json().put("cache", cache.absolutePath).put("settings_dir", settingsDir.absolutePath).toString(), listener)) }
 
         suspend fun discover(): List<FoundRelay> = withContext(Dispatchers.IO) {
             val rows = JSONArray(Native.call(0, request("discover").toString()))

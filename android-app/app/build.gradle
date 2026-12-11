@@ -59,6 +59,10 @@ def buildRust = tasks.register('buildRust') {
                     new File(toolchain, "${triple}26-clang" + (host.contains('windows') ? '.cmd' : '')).absolutePath
                 environment "CARGO_TARGET_${triple.replace('-', '_').toUpperCase()}_RUSTFLAGS",
                     '-C link-arg=-Wl,-z,max-page-size=16384'
+                environment "CC_${triple.replace('-', '_')}", new File(toolchain,
+                    "${triple}26-clang" + (host.contains('windows') ? '.cmd' : '')).absolutePath
+                environment "AR_${triple.replace('-', '_')}", new File(toolchain,
+                    'llvm-ar' + (host.contains('windows') ? '.exe' : '')).absolutePath
                 commandLine 'cargo', 'build', '--locked', '--release', '--target', triple,
                     '--target-dir', output, '-p', 'core-ffi'
             }

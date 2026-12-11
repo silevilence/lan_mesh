@@ -173,6 +173,7 @@ struct SessionInner {
     role: DeviceRole,
     config: ConnectionConfig,
     neighbors: Mutex<HashMap<NeighborId, NeighborConnection>>,
+    settings: std::sync::Mutex<crate::settings::SettingsStore>,
     seen_messages: Mutex<HashMap<MessageId, Instant>>,
     #[cfg(all(feature = "relay", not(target_os = "android")))]
     routes: Mutex<HashMap<DeviceId, RouteEntry>>,
@@ -280,6 +281,7 @@ impl Session {
                 role,
                 config,
                 neighbors: Mutex::new(HashMap::new()),
+                settings: Default::default(),
                 seen_messages: Mutex::new(HashMap::new()),
                 #[cfg(all(feature = "relay", not(target_os = "android")))]
                 routes: Mutex::new(HashMap::new()),
@@ -319,6 +321,46 @@ impl Session {
                 Err(err)
             }
         }
+    }
+
+    pub fn load_settings(
+        &self,
+        directory: &std::path::Path,
+        owner: Option<crate::OwnerKey>,
+    ) -> io::Result<()> {
+        *self.inner.settings.lock().unwrap() = crate::settings::SettingsStore::open(
+            directory,
+            self.inner.group_id,
+            self.device_id(),
+            owner,
+        )?;
+        Ok(())
+    }
+
+    pub fn group_settings(&self) -> Option<crate::GroupSettings> {
+        self.inner
+            .settings
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .map(|s| s.settings.clone())
+    }
+
+    pub async fn update_group_settings(
+        &self,
+        max_relays: u8,
+        avatar: Option<String>,
+    ) -> Result<(), NetworkError> {
+        self.inner.settings.lock().unwrap().update(
+            self.inner.group_id,
+            self.device_id(),
+            max_relays,
+            avatar,
+        )?;
+        self.inner
+            .broadcast_message(settings_message(&self.inner))
+            .await
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
@@ -708,6 +750,19 @@ impl SessionInner {
             .await;
         }
         match message {
+            Message::Heartbeat { payload, .. } => {
+                let revision = self
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .current
+                    .as_ref()
+                    .map_or(0, |s| s.settings.revision);
+                if payload.settings_revision < revision {
+                    self.send_message(neighbor_id, settings_message(self))
+                        .await?;
+                }
+            }
             Message::MemberChanged { payload, .. } => {
                 // A relay's initial snapshot may describe our previous connection.
                 if payload.device_id == self.device_id {
@@ -870,6 +925,14 @@ fn message_header(message: &Message) -> &MessageHeader {
     }
 }
 
+fn settings_message(session: &SessionInner) -> Message {
+    let mut message = heartbeat_message(session);
+    if let Message::Heartbeat { payload, .. } = &mut message {
+        payload.settings = session.settings.lock().unwrap().current.clone();
+    }
+    message
+}
+
 fn heartbeat_message(session: &SessionInner) -> Message {
     let timestamp_ms = now_timestamp_ms();
     Message::Heartbeat {
@@ -883,6 +946,14 @@ fn heartbeat_message(session: &SessionInner) -> Message {
             timestamp_ms,
         },
         payload: HeartbeatPayload {
+            settings: None,
+            settings_revision: session
+                .settings
+                .lock()
+                .unwrap()
+                .current
+                .as_ref()
+                .map_or(0, |s| s.settings.revision),
             device_id: session.device_id,
             timestamp_ms,
         },

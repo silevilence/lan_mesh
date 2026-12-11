@@ -48,6 +48,21 @@ pub(super) async fn read_loop(
                 if !session.mark_seen(header.message_id).await {
                     continue;
                 }
+                if let Message::Heartbeat { payload, .. } = &message
+                    && let Some(snapshot) = &payload.settings
+                {
+                    let accepted = session
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .accept(session.group_id, snapshot.clone());
+                    if !matches!(accepted, Ok(true)) {
+                        continue;
+                    }
+                    if session.role == DeviceRole::Relay {
+                        let _ = session.broadcast_message(settings_message(&session)).await;
+                    }
+                }
                 let _ = session.handle_received_message(neighbor_id, &message).await;
                 session
                     .emit(SessionEvent::MessageReceived {

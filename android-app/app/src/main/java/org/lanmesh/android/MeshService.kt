@@ -178,7 +178,7 @@ class MeshService : Service() {
                     return@transition
                 runtime.manualRoute = null
                 try {
-                    val session = runtime.session ?: MeshSession.open(runtime.config, attachmentCache()) { raw ->
+                    val session = runtime.session ?: MeshSession.open(runtime.config, attachmentCache(), java.io.File(filesDir, "group-settings")) { raw ->
                         scope.launch { if (runtimes[id] === runtime) event(runtime, JSONObject(raw)) }
                     }.also { runtime.session = it }
                     if (runtime.ticket != ticket || runtimes[id] !== runtime) return@transition

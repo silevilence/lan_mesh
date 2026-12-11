@@ -7,6 +7,8 @@ use tokio::sync::Mutex;
 /// a fresh `Session` is created whenever the application restores this record.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PersistedGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_key: Option<lan_mesh_core::OwnerKey>,
     pub(crate) device_id: DeviceId,
     pub(crate) group_id: GroupId,
     pub(crate) group_name: String,
@@ -151,6 +153,7 @@ mod tests {
         let path = directory.join("groups.json");
         let store = GroupStore::load(path.clone());
         let group = PersistedGroup {
+            owner_key: None,
             device_id: DeviceId::new(),
             group_id: GroupId::new(),
             group_name: "测试群组".into(),

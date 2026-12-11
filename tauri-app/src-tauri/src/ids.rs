@@ -10,14 +10,6 @@ pub(crate) fn parse_or_new_device_id(value: Option<String>) -> Result<DeviceId, 
         .unwrap_or_else(|| Ok(DeviceId::new()))
 }
 
-pub(crate) fn parse_or_new_group_id(value: Option<String>) -> Result<GroupId, String> {
-    value
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .map(parse_group_id)
-        .unwrap_or_else(|| Ok(GroupId::new()))
-}
-
 pub(crate) fn parse_device_id(value: &str) -> Result<DeviceId, String> {
     Uuid::parse_str(value)
         .map(DeviceId)

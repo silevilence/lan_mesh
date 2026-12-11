@@ -4,7 +4,7 @@ use crate::{
     groups::{CreateRelayRequest, JoinLeafRequest},
     ids::{
         duration_ms, err_string, id, parse_device_id, parse_file_id, parse_group_id,
-        parse_optional_ip, parse_or_new_device_id, parse_or_new_group_id, role_name,
+        parse_optional_ip, parse_or_new_device_id, role_name,
     },
     network::{discovery_bind_addrs, network_interfaces, parse_socket_addr},
     state::AppState,
@@ -36,7 +36,13 @@ pub(crate) async fn create_group(
     bind_addr: String,
 ) -> Result<SessionResponse, String> {
     let device_id = parse_or_new_device_id(device_id)?;
-    let group_id = parse_or_new_group_id(group_id)?;
+    let (group_id, owner_key) = match group_id.filter(|v| !v.is_empty()) {
+        Some(value) => (parse_group_id(&value)?, None),
+        None => {
+            let (id, key) = lan_mesh_core::OwnerKey::generate().map_err(err_string)?;
+            (id, Some(key))
+        }
+    };
     let bind_addr = parse_socket_addr(&bind_addr)?;
     let group_name = group_name
         .filter(|value| !value.trim().is_empty())
@@ -44,6 +50,7 @@ pub(crate) async fn create_group(
     let started = state
         .groups
         .create_relay(CreateRelayRequest {
+            owner_key,
             device_id: Some(device_id),
             group_id,
             group_name,

@@ -21,6 +21,7 @@ async fn leaf_joins_announced_group_and_sends_to_its_only_relay() {
         OpenGroup {
             group_id: group,
             device_id: local,
+            settings_dir: None,
             cache: std::env::temp_dir(),
             nickname: "Android".into(),
         },
@@ -49,6 +50,8 @@ async fn leaf_joins_announced_group_and_sends_to_its_only_relay() {
                 timestamp_ms,
             },
             payload: HeartbeatPayload {
+                settings: None,
+                settings_revision: 0,
                 device_id: relay,
                 timestamp_ms,
             },

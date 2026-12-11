@@ -3,6 +3,8 @@
 mod file_transfer;
 mod frame;
 mod protocol;
+mod settings;
+pub use settings::*;
 mod session;
 
 pub use file_transfer::*;

@@ -89,6 +89,7 @@ pub(crate) enum GroupEvent {
 }
 
 pub(crate) struct CreateRelayRequest {
+    pub(crate) owner_key: Option<lan_mesh_core::OwnerKey>,
     pub(crate) device_id: Option<DeviceId>,
     pub(crate) group_id: GroupId,
     pub(crate) group_name: String,
@@ -120,15 +121,23 @@ trait SessionFactory: Send + Sync {
     fn establish<'a>(&'a self, group: &'a mut PersistedGroup) -> EstablishFuture<'a>;
 }
 
-struct NetworkSessionFactory;
+struct NetworkSessionFactory(PathBuf);
 
 impl SessionFactory for NetworkSessionFactory {
     fn establish<'a>(&'a self, group: &'a mut PersistedGroup) -> EstablishFuture<'a> {
         Box::pin(async move {
-            match group.role {
+            let established = match group.role {
                 DeviceRole::Relay => establish_relay(group).await,
                 DeviceRole::Leaf => establish_leaf(group).await,
+            }?;
+            if let Err(error) = established
+                .session
+                .load_settings(&self.0, group.owner_key.clone())
+            {
+                established.session.destroy().await;
+                return Err(error.to_string());
             }
+            Ok(established)
         })
     }
 }
@@ -157,7 +166,11 @@ pub(crate) struct Groups {
 
 impl Groups {
     pub(crate) fn load(path: PathBuf) -> Self {
-        Self::with_factory(GroupStore::load(path), Arc::new(NetworkSessionFactory))
+        let settings = path.with_file_name("group-settings");
+        Self::with_factory(
+            GroupStore::load(path),
+            Arc::new(NetworkSessionFactory(settings)),
+        )
     }
 
     fn with_factory(store: GroupStore, session_factory: Arc<dyn SessionFactory>) -> Self {
@@ -196,6 +209,10 @@ impl Groups {
             .or(request.device_id)
             .unwrap_or_else(DeviceId::new);
         let group = PersistedGroup {
+            owner_key: existing
+                .as_ref()
+                .and_then(|g| g.owner_key.clone())
+                .or(request.owner_key),
             device_id,
             group_id: request.group_id,
             group_name: request.group_name,
@@ -221,6 +238,7 @@ impl Groups {
             .or(request.device_id)
             .unwrap_or_else(DeviceId::new);
         let group = PersistedGroup {
+            owner_key: None,
             device_id,
             group_id: request.group_id,
             group_name: request.group_name,
@@ -718,6 +736,7 @@ mod tests {
         assert!(
             groups
                 .create_relay(CreateRelayRequest {
+                    owner_key: None,
                     device_id: None,
                     group_id,
                     group_name: "角色冲突".to_string(),
@@ -736,6 +755,7 @@ mod tests {
         factory.fail.store(true, Ordering::SeqCst);
         let (groups, directory) = test_groups(factory);
         let group = PersistedGroup {
+            owner_key: None,
             device_id: DeviceId::new(),
             group_id: GroupId::new(),
             group_name: "不可达群组".to_string(),
@@ -766,6 +786,7 @@ mod tests {
         });
         let (groups, directory) = test_groups(factory.clone());
         let group = PersistedGroup {
+            owner_key: None,
             device_id: DeviceId::new(),
             group_id: GroupId::new(),
             group_name: "并发恢复".to_string(),
@@ -792,6 +813,7 @@ mod tests {
         let factory = ScriptedSessionFactory::succeeding();
         let (groups, directory) = test_groups(factory);
         let group = PersistedGroup {
+            owner_key: None,
             device_id: DeviceId::new(),
             group_id: GroupId::new(),
             group_name: "运行时缺失".to_string(),

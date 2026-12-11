@@ -20,6 +20,7 @@ pub(crate) struct OpenGroup {
     group_id: GroupId,
     device_id: DeviceId,
     cache: PathBuf,
+    settings_dir: Option<PathBuf>,
     nickname: String,
 }
 
@@ -48,6 +49,9 @@ impl Client {
         ));
         let downloads = Arc::new(Mutex::new(Downloads::new(directory)));
         let (session, mut receiver) = Session::leaf_with_inbox(options.device_id, options.group_id);
+        if let Some(dir) = options.settings_dir {
+            session.load_settings(&dir, None)?;
+        }
         let sink = emit.clone();
         let leaf = session.clone();
         let incoming = downloads.clone();
