@@ -7,6 +7,8 @@ use tokio::sync::Mutex;
 /// a fresh `Session` is created whenever the application restores this record.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PersistedGroup {
+    #[serde(skip)]
+    pub(crate) initial_limit: Option<u8>,
     #[serde(default)]
     pub(crate) relay_disabled: bool,
     #[serde(skip)]
@@ -200,9 +202,13 @@ impl GroupStore {
             .map_err(|err| format!("failed to create group storage directory: {err}"))?;
         let contents = serde_json::to_vec_pretty(file)
             .map_err(|err| format!("failed to serialize groups: {err}"))?;
-        tokio::fs::write(&self.inner.path, contents)
-            .await
-            .map_err(|err| format!("failed to save groups.json: {err}"))
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|err| err.to_string())?;
+        file.write_all(&contents).map_err(|err| err.to_string())?;
+        file.as_file().sync_all().map_err(|err| err.to_string())?;
+        file.persist(&self.inner.path)
+            .map_err(|err| format!("failed to save groups.json: {err}"))?;
+        Ok(())
     }
 }
 
@@ -217,6 +223,7 @@ mod tests {
         let path = directory.join("groups.json");
         let store = GroupStore::load(path.clone());
         let group = PersistedGroup {
+            initial_limit: None,
             relay_disabled: false,
             globally_disabled: false,
             owner_key: None,

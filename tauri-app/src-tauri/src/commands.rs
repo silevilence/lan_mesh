@@ -51,6 +51,7 @@ pub(crate) async fn create_group(
     let started = state
         .groups
         .create_relay(CreateRelayRequest {
+            initial_limit: max_relays,
             owner_key,
             device_id: Some(device_id),
             group_id,
@@ -59,14 +60,6 @@ pub(crate) async fn create_group(
         })
         .await?;
 
-    if let Some(limit) = max_relays
-        && limit != DEFAULT_TTL
-    {
-        state
-            .groups
-            .change_settings(group_id, Some(limit), None)
-            .await?;
-    }
     Ok(session_response(
         started.snapshot.device_id,
         started.snapshot.group_id,
@@ -95,10 +88,9 @@ pub(crate) async fn group_settings(
 ) -> Result<Option<lan_mesh_core::GroupSettings>, String> {
     Ok(state
         .groups
-        .runtime(parse_group_id(&group_id)?)
+        .snapshot(parse_group_id(&group_id)?)
         .await?
-        .session()
-        .group_settings())
+        .settings)
 }
 
 #[tauri::command]

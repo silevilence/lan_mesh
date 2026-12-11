@@ -242,7 +242,7 @@ dialog:has(.dialog-feedback) > .modal { overflow: auto; overscroll-behavior: con
   .chat { grid-template-rows: 58px minmax(0,1fr) auto; }
   .chat-header { padding: 0 8px; gap: 6px; }
   .chat-title h1 { font-size: 16px; }
-  .chat-avatar { display: none; }
+  .chat-avatar { width: 28px; height: 28px; font-size: 14px; }
   .chat-actions { gap: 2px; }
   .chat-actions button, #back-list { font-size: 12px; padding: 5px 7px; }
   .composer { padding: 8px; }

@@ -45,8 +45,8 @@ async fn signed_settings_survive_owner_disconnect_and_sync_via_second_relay() {
 #[tokio::test]
 async fn relay_limit_counts_only_forwarders_and_applies_to_existing_routes() {
     let (group, key) = crate::OwnerKey::generate().unwrap();
-    let a = Session::with_config(DeviceId::new(), group, DeviceRole::Relay, fast_config());
-    let b = Session::with_config(DeviceId::new(), group, DeviceRole::Relay, fast_config());
+    let a = Session::new(DeviceId::new(), group, DeviceRole::Relay);
+    let b = Session::new(DeviceId::new(), group, DeviceRole::Relay);
     let x = Session::leaf(DeviceId::new(), group);
     let y = Session::leaf(DeviceId::new(), group);
     let dir = tempfile::tempdir().unwrap();

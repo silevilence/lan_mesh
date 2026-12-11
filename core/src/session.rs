@@ -176,6 +176,8 @@ struct SessionInner {
     role: DeviceRole,
     config: ConnectionConfig,
     neighbors: Mutex<HashMap<NeighborId, NeighborConnection>>,
+    #[cfg(all(feature = "relay", not(target_os = "android")))]
+    listeners: Mutex<Vec<JoinHandle<()>>>,
     listen_port: std::sync::atomic::AtomicU16,
     avatars: std::sync::Mutex<crate::avatar::Avatars>,
     settings: std::sync::Mutex<crate::settings::SettingsStore>,
@@ -288,6 +290,8 @@ impl Session {
                 role,
                 config,
                 neighbors: Mutex::new(HashMap::new()),
+                #[cfg(all(feature = "relay", not(target_os = "android")))]
+                listeners: Default::default(),
                 listen_port: Default::default(),
                 avatars: Default::default(),
                 settings: Default::default(),
@@ -354,15 +358,17 @@ impl Session {
         let stream = connect_stream(peer_addr, local_ip).await?;
         let neighbor_id = self.inner.register_neighbor(stream).await?;
 
-        {
-            *self.inner.leaf_reconnect_target.lock().await = Some(ReconnectTarget {
-                verify_group: false,
-                peer_addr,
-                local_ip,
-            });
-        }
+        self.maintain_upstream(peer_addr, local_ip).await;
 
         Ok(neighbor_id)
+    }
+
+    pub async fn maintain_upstream(&self, peer_addr: SocketAddr, local_ip: Option<IpAddr>) {
+        *self.inner.leaf_reconnect_target.lock().await = Some(ReconnectTarget {
+            verify_group: false,
+            peer_addr,
+            local_ip,
+        });
     }
 
     pub async fn send_message(
@@ -462,6 +468,10 @@ impl Session {
             .announce_member_change(self.inner.device_id, MemberChange::Offline)
             .await;
         self.inner.shutdown.send_replace(true);
+        #[cfg(all(feature = "relay", not(target_os = "android")))]
+        for listener in self.inner.listeners.lock().await.drain(..) {
+            let _ = listener.await;
+        }
         self.inner.leaf_reconnect_target.lock().await.take();
         self.inner.seen_messages.lock().await.clear();
         #[cfg(all(feature = "relay", not(target_os = "android")))]

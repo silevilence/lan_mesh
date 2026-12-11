@@ -99,6 +99,7 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
   function manage(group) {
     if (!group) return;
     managed = group;
+    $("legacy-group-settings").hidden = !(group.created_here && !group.can_manage);
     $("group-avatar-panel").hidden = true;
     $("relay-limit-panel").hidden = true;
     call("group_settings", { groupId: group.group_id }).then(settings => {

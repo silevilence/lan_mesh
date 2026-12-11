@@ -21,12 +21,16 @@ impl Session {
             });
         }
 
+        let mut listeners = self.inner.listeners.lock().await;
+        if *self.inner.shutdown.borrow() {
+            return Err(NetworkError::ChannelClosed);
+        }
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
         self.inner
             .listen_port
             .store(local_addr.port(), std::sync::atomic::Ordering::Relaxed);
-        tokio::spawn(accept_loop(self.inner.clone(), listener));
+        listeners.push(tokio::spawn(accept_loop(self.inner.clone(), listener)));
         Ok(local_addr)
     }
 

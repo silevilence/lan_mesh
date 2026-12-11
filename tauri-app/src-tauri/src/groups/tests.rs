@@ -89,6 +89,7 @@ async fn rejoining_preserves_saved_identity_and_rejects_a_role_change() {
     assert!(
         groups
             .create_relay(CreateRelayRequest {
+                initial_limit: None,
                 owner_key: None,
                 device_id: None,
                 group_id,
@@ -108,6 +109,7 @@ async fn failed_restore_keeps_the_group_and_marks_it_unreachable() {
     factory.fail.store(true, Ordering::SeqCst);
     let (groups, directory) = test_groups(factory);
     let group = PersistedGroup {
+        initial_limit: None,
         relay_disabled: false,
         globally_disabled: false,
         owner_key: None,
@@ -141,6 +143,7 @@ async fn concurrent_retries_establish_one_runtime() {
     });
     let (groups, directory) = test_groups(factory.clone());
     let group = PersistedGroup {
+        initial_limit: None,
         relay_disabled: false,
         globally_disabled: false,
         owner_key: None,
@@ -169,6 +172,7 @@ async fn missing_runtime_marks_a_saved_group_unreachable() {
     let factory = ScriptedSessionFactory::succeeding();
     let (groups, directory) = test_groups(factory);
     let group = PersistedGroup {
+        initial_limit: None,
         relay_disabled: false,
         globally_disabled: false,
         owner_key: None,
@@ -340,4 +344,56 @@ async fn relay_preferences_preserve_identity_and_restore_each_group() {
 
 fn tempfile_dir() -> PathBuf {
     std::env::temp_dir().join(format!("lan-mesh-policy-{}", uuid::Uuid::new_v4()))
+}
+
+#[tokio::test]
+async fn saved_relay_serves_signed_settings_after_owner_goes_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner_groups = Groups::load(dir.path().join("owner/groups.json"));
+    let (id, key) = lan_mesh_core::OwnerKey::generate().unwrap();
+    let owner = owner_groups
+        .create_relay(CreateRelayRequest {
+            device_id: None,
+            group_id: id,
+            owner_key: Some(key),
+            initial_limit: Some(2),
+            group_name: "测试群".into(),
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+        })
+        .await
+        .unwrap();
+    let path = dir.path().join("joined/groups.json");
+    let member = Groups::load(path.clone());
+    let mut request = leaf_request(id, None);
+    request.relay_addr = owner.snapshot.bind_addr.unwrap().parse().unwrap();
+    member.join_leaf(request).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !member
+            .snapshot(id)
+            .await
+            .unwrap()
+            .settings
+            .is_some_and(|s| s.max_relays == 2)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    member.shutdown().await;
+    owner_groups.shutdown().await;
+    owner_groups
+        .change_settings(id, Some(1), None)
+        .await
+        .unwrap();
+    let member = Groups::load(path);
+    member
+        .retry(id)
+        .await
+        .expect("restore cached relay with the upstream offline");
+    let relay = member.runtime(id).await.unwrap();
+    assert_eq!(relay.session().role(), DeviceRole::Relay);
+    assert_eq!(relay.session().group_settings().unwrap().max_relays, 2);
+    assert!(member.change_settings(id, Some(9), None).await.is_err());
+    member.shutdown().await;
 }

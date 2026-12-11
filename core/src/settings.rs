@@ -198,6 +198,18 @@ fn read_signed(path: &Path, group: GroupId) -> io::Result<Option<SignedGroupSett
 }
 
 impl GroupSettings {
+    pub fn update_cached(
+        directory: &Path,
+        group: GroupId,
+        device: DeviceId,
+        owner: OwnerKey,
+        max_relays: u8,
+        avatar: Option<String>,
+    ) -> io::Result<()> {
+        SettingsStore::open(directory, group, device, Some(owner))?
+            .update(group, device, max_relays, avatar)
+    }
+
     pub fn cached(directory: &Path, group: GroupId) -> io::Result<Option<Self>> {
         Ok(read_signed(&directory.join(format!("{}.json", group.0)), group)?.map(|s| s.settings))
     }

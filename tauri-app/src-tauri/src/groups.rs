@@ -97,6 +97,7 @@ pub(crate) enum GroupEvent {
 }
 
 pub(crate) struct CreateRelayRequest {
+    pub(crate) initial_limit: Option<u8>,
     pub(crate) owner_key: Option<lan_mesh_core::OwnerKey>,
     pub(crate) device_id: Option<DeviceId>,
     pub(crate) group_id: GroupId,
@@ -134,18 +135,35 @@ struct NetworkSessionFactory(PathBuf);
 impl SessionFactory for NetworkSessionFactory {
     fn establish<'a>(&'a self, group: &'a mut PersistedGroup) -> EstablishFuture<'a> {
         Box::pin(async move {
-            let established = match group.effective_role() {
-                DeviceRole::Relay => establish_relay(group).await,
-                DeviceRole::Leaf => establish_leaf(group).await,
-            }?;
-            if let Err(error) = established
-                .session
-                .load_settings(&self.0, group.owner_key.clone())
-            {
-                established.session.destroy().await;
-                return Err(error.to_string());
+            let session = Session::new(group.device_id, group.group_id, group.effective_role());
+            let result = async {
+                session
+                    .load_settings(&self.0, group.owner_key.clone())
+                    .map_err(err_string)?;
+                if let Some(limit) = group.initial_limit.take()
+                    && limit != crate::DEFAULT_TTL
+                {
+                    session
+                        .update_group_settings(limit, None)
+                        .await
+                        .map_err(err_string)?;
+                }
+                match session.role() {
+                    DeviceRole::Relay => establish_relay(group, &session).await,
+                    DeviceRole::Leaf => establish_leaf(group, &session).await,
+                }
             }
-            Ok(established)
+            .await;
+            match result {
+                Ok(neighbor_id) => Ok(EstablishedSession {
+                    session,
+                    neighbor_id,
+                }),
+                Err(err) => {
+                    session.destroy().await;
+                    Err(err)
+                }
+            }
         })
     }
 }
@@ -160,6 +178,7 @@ struct GroupsInner {
     session_factory: Arc<dyn SessionFactory>,
     runtimes: Mutex<HashMap<GroupId, RuntimeEntry>>,
     event_tasks: Mutex<HashMap<GroupId, JoinHandle<()>>>,
+    relay_policy: tokio::sync::RwLock<()>,
     operation_locks: Mutex<HashMap<GroupId, Arc<Mutex<()>>>>,
     events: broadcast::Sender<GroupEvent>,
     next_generation: AtomicU64,
@@ -190,6 +209,7 @@ impl Groups {
                 session_factory,
                 runtimes: Mutex::new(HashMap::new()),
                 event_tasks: Mutex::new(HashMap::new()),
+                relay_policy: Default::default(),
                 operation_locks: Mutex::new(HashMap::new()),
                 events,
                 next_generation: AtomicU64::new(1),
@@ -207,6 +227,7 @@ impl Groups {
         &self,
         request: CreateRelayRequest,
     ) -> Result<StartedGroup, String> {
+        let _policy = self.inner.relay_policy.read().await;
         let operation = self.operation_lock(request.group_id).await;
         let _guard = operation.lock().await;
         let existing = self.inner.store.find(request.group_id).await;
@@ -217,6 +238,7 @@ impl Groups {
             .or(request.device_id)
             .unwrap_or_else(DeviceId::new);
         let group = PersistedGroup {
+            initial_limit: request.initial_limit,
             relay_disabled: existing.as_ref().is_some_and(|g| g.relay_disabled),
             globally_disabled: false,
             owner_key: existing
@@ -238,6 +260,7 @@ impl Groups {
     }
 
     pub(crate) async fn join_leaf(&self, request: JoinLeafRequest) -> Result<StartedGroup, String> {
+        let _policy = self.inner.relay_policy.read().await;
         let operation = self.operation_lock(request.group_id).await;
         let _guard = operation.lock().await;
         let existing = self.inner.store.find(request.group_id).await;
@@ -248,6 +271,7 @@ impl Groups {
             .or(request.device_id)
             .unwrap_or_else(DeviceId::new);
         let group = PersistedGroup {
+            initial_limit: None,
             relay_disabled: existing.as_ref().is_some_and(|g| g.relay_disabled),
             globally_disabled: false,
             owner_key: None,
@@ -255,7 +279,9 @@ impl Groups {
             group_id: request.group_id,
             group_name: request.group_name,
             role: DeviceRole::Leaf,
-            bind_addr: None,
+            bind_addr: request
+                .local_ip
+                .map(|ip| SocketAddr::new(ip, 0).to_string()),
             relay_addr: Some(request.relay_addr.to_string()),
             local_ip: request.local_ip.map(|ip| ip.to_string()),
             status: GroupAvailability::Unreachable,
@@ -266,6 +292,7 @@ impl Groups {
     }
 
     pub(crate) async fn retry(&self, group_id: GroupId) -> Result<StartedGroup, String> {
+        let _policy = self.inner.relay_policy.read().await;
         let operation = self.operation_lock(group_id).await;
         let _guard = operation.lock().await;
         let group = self
@@ -306,7 +333,9 @@ impl Groups {
                 }
                 for group in groups.inner.store.list().await {
                     if group.status == GroupAvailability::Unreachable
-                        && groups.runtime_if_present(group.group_id).await.is_none()
+                        && (groups.runtime_if_present(group.group_id).await.is_none()
+                            || (group.role == DeviceRole::Relay
+                                && group.effective_role() == DeviceRole::Leaf))
                     {
                         let _ = groups.retry(group.group_id).await;
                     }
@@ -346,17 +375,31 @@ impl Groups {
     ) -> Result<(), String> {
         let lock = self.operation_lock(id).await;
         let _guard = lock.lock().await;
-        let rt = self.runtime(id).await?;
-        let current = rt
-            .session
-            .group_settings()
+        let group = self.inner.store.find(id).await.ok_or("找不到群组")?;
+        let owner = group.owner_key.clone().ok_or("仅建群人可以修改群设置")?;
+        let current = self
+            .group_snapshot(&group)
+            .await
+            .settings
             .ok_or("群组没有可验证的建群人设置")?;
         let avatar = image.unwrap_or(current.avatar);
         let limit = limit.unwrap_or(current.max_relays);
-        rt.session
-            .update_group_settings(limit, avatar)
-            .await
+        if let Some(rt) = self.runtime_if_present(id).await {
+            rt.session
+                .update_group_settings(limit, avatar)
+                .await
+                .map_err(err_string)?;
+        } else {
+            lan_mesh_core::GroupSettings::update_cached(
+                &self.inner.store.settings_directory(),
+                id,
+                group.device_id,
+                owner,
+                limit,
+                avatar,
+            )
             .map_err(err_string)?;
+        }
         self.groups_changed();
         Ok(())
     }
@@ -370,6 +413,7 @@ impl Groups {
         group_id: Option<GroupId>,
         disabled: bool,
     ) -> Result<(), String> {
+        let _policy = self.inner.relay_policy.write().await;
         let ids = if let Some(id) = group_id {
             vec![id]
         } else {
@@ -532,7 +576,14 @@ impl Groups {
                 return Err(error);
             }
         };
-        group.status = GroupAvailability::Connected;
+        group.status = if established.session.role() == DeviceRole::Leaf
+            && group.role == DeviceRole::Relay
+            && established.neighbor_id.is_none()
+        {
+            GroupAvailability::Unreachable
+        } else {
+            GroupAvailability::Connected
+        };
         group.last_error = None;
         group.last_error_at_ms = None;
         if let Err(error) = self.inner.store.upsert(group.clone()).await {
@@ -723,16 +774,17 @@ async fn direct_neighbor_id(runtime: &GroupRuntime) -> Option<NeighborId> {
         .map(|item| item.neighbor_id)
 }
 
-async fn establish_relay(group: &mut PersistedGroup) -> Result<EstablishedSession, String> {
+async fn establish_relay(
+    group: &mut PersistedGroup,
+    session: &Session,
+) -> Result<Option<NeighborId>, String> {
     let bind_addr = group
         .bind_addr
         .as_deref()
         .unwrap_or("0.0.0.0:0")
         .parse::<SocketAddr>()
         .map_err(|err| format!("invalid saved relay bind address: {err}"))?;
-    let (session, local_addr) = Session::create_group(group.device_id, group.group_id, bind_addr)
-        .await
-        .map_err(err_string)?;
+    let local_addr = session.listen(bind_addr).await.map_err(err_string)?;
     let neighbor_id = if group.role == DeviceRole::Leaf {
         let addr = group
             .relay_addr
@@ -745,10 +797,13 @@ async fn establish_relay(group: &mut PersistedGroup) -> Result<EstablishedSessio
             .await
         {
             Ok(id) => Some(id),
-            Err(err) => {
-                session.destroy().await;
-                return Err(err_string(err));
+            Err(_) if bind_addr.port() != 0 => {
+                session
+                    .maintain_upstream(addr, parse_optional_ip(group.local_ip.clone())?)
+                    .await;
+                None
             }
+            Err(err) => return Err(err_string(err)),
         }
     } else {
         None
@@ -771,38 +826,45 @@ async fn establish_relay(group: &mut PersistedGroup) -> Result<EstablishedSessio
         }
     }
     if !started {
-        session.destroy().await;
         return Err(last_error.unwrap_or_else(|| "failed to start relay announcement".to_string()));
     }
     group.bind_addr = Some(local_addr.to_string());
-    Ok(EstablishedSession {
-        session,
-        neighbor_id,
-    })
+    Ok(neighbor_id)
 }
 
-async fn establish_leaf(group: &PersistedGroup) -> Result<EstablishedSession, String> {
-    if group.relay_addr.is_none() && group.role == DeviceRole::Relay {
-        return Ok(EstablishedSession {
-            session: Session::leaf(group.device_id, group.group_id),
-            neighbor_id: None,
-        });
-    }
-    let relay_addr = group
-        .relay_addr
-        .as_deref()
-        .ok_or_else(|| "saved group is missing the relay address".to_string())?
-        .parse::<SocketAddr>()
-        .map_err(|err| format!("invalid saved relay address: {err}"))?;
+async fn establish_leaf(
+    group: &mut PersistedGroup,
+    session: &Session,
+) -> Result<Option<NeighborId>, String> {
     let local_ip = parse_optional_ip(group.local_ip.clone())?;
-    let (session, neighbor_id) =
-        Session::join_group(group.device_id, group.group_id, relay_addr, local_ip)
-            .await
-            .map_err(err_string)?;
-    Ok(EstablishedSession {
-        session,
-        neighbor_id: Some(neighbor_id),
-    })
+    if let Some(address) = &group.relay_addr {
+        let addr = address.parse().map_err(err_string)?;
+        match session.connect(addr, local_ip).await {
+            Ok(id) => return Ok(Some(id)),
+            Err(err) if group.role != DeviceRole::Relay => return Err(err_string(err)),
+            Err(_) => {}
+        }
+    }
+    if group.role == DeviceRole::Leaf {
+        return Err("缺少中继地址".into());
+    }
+    // A creator with forwarding switched off can use another member's listener.
+    let announcements = Session::scan_relays(
+        ([0, 0, 0, 0], DISCOVERY_PORT).into(),
+        Duration::from_millis(2400),
+    )
+    .await
+    .unwrap_or_default();
+    for relay in announcements {
+        if relay.group_id == group.group_id
+            && relay.device_id != group.device_id
+            && let Ok(id) = session.connect(relay.tcp_addr, local_ip).await
+        {
+            group.relay_addr = Some(relay.tcp_addr.to_string());
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
