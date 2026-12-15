@@ -55,6 +55,8 @@ class MeshService : Service() {
     private val runtimes = mutableMapOf<UUID, GroupRuntime>()
     private val current = MutableStateFlow<Map<UUID, GroupView>>(emptyMap())
     internal val groups = current.asStateFlow()
+    internal lateinit var messageNotifications: MessageNotifications
+        private set
     private var foreground = false
     private var reading: Pair<UUID, UUID?>? = null
     private lateinit var monitor: MeshNetwork
@@ -88,6 +90,7 @@ class MeshService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        messageNotifications = MessageNotifications(this, scope, groups, ::updateNotification)
         val initial = nicknameProfile(prefs.getString("nickname", null), savedGroups().map { it.nickname }, android.os.Build.MODEL)
         profile = MutableStateFlow(initial)
         initial.name?.let { prefs.edit().putString("nickname", it).apply() }
@@ -291,13 +294,7 @@ class MeshService : Service() {
                 val row = ChatEntry(UUID.fromString(event.getString("id")), event.nullableString("peer")?.let(UUID::fromString),
                     false, event.nullableString("sender") ?: source.take(8), event.getString("name"), event.getLong("time"),
                     source = UUID.fromString(source), file = true, state = event.getString("state"), percent = event.getInt("percent"), path = event.nullableString("path"))
-                val wasUnread = current.value[id]?.unread
-                change(id) { view ->
-                    val index = view.messages.indexOfFirst { it.id == row.id }
-                    val entries = if (index < 0) view.messages + row else view.messages.toMutableList().also { it[index] = row }
-                    view.copy(messages = entries, unread = if (index < 0) incomingUnread(id, row.peer, view) else view.unread)
-                }
-                if (current.value[id]?.unread != wasUnread) updateNotification()
+                receive(id, row)
             }
             "text" -> {
                 val source = UUID.fromString(event.getString("source"))
@@ -305,8 +302,7 @@ class MeshService : Service() {
                     ?: source.toString().take(8)
                 val entry = ChatEntry(UUID.fromString(event.getString("id")), event.nullableString("peer")?.let(UUID::fromString),
                     false, sender, event.getString("content"), event.getLong("time"), source = source)
-                change(id) { it.copy(messages = it.messages + entry, unread = incomingUnread(id, entry.peer, it)) }
-                if (reading != (id to entry.peer)) updateNotification()
+                receive(id, entry)
             }
             "group_settings" -> {
                 val settings = event.getJSONObject("settings")
@@ -320,13 +316,25 @@ class MeshService : Service() {
         }
     }
 
-    private fun incomingUnread(id: UUID, peer: UUID?, group: GroupView): Map<UUID?, Int> =
-        if (reading == (id to peer)) group.unread
-        else group.unread + (peer to (group.unread.getOrDefault(peer, 0) + 1))
+    private fun receive(id: UUID, entry: ChatEntry) {
+        val view = current.value[id] ?: return
+        val index = if (entry.file) view.messages.indexOfFirst { it.id == entry.id } else -1
+        if (index >= 0) {
+            // Transfer progress edits the original message, even after the chat has been read.
+            change(id) { it.copy(messages = it.messages.toMutableList().also { rows -> rows[index] = entry }) }
+            return
+        }
+        val notify = reading != (id to entry.peer)
+        val unread = if (!notify) view.unread else
+            view.unread + (entry.peer to (view.unread.getOrDefault(entry.peer, 0) + 1))
+        change(id) { it.copy(messages = it.messages + entry, unread = unread) }
+        if (notify) messageNotifications.incoming(Conversation(id, entry.peer))
+    }
 
     internal fun readConversation(id: UUID, peer: UUID?) {
         reading = id to peer
         if (current.value[id]?.unread?.containsKey(peer) != true) return
+        messageNotifications.clear(Conversation(id, peer))
         change(id) { it.copy(unread = it.unread - peer) }
         updateNotification()
     }
@@ -476,6 +484,7 @@ class MeshService : Service() {
 
     private fun detach(id: UUID) {
         val runtime = runtimes.remove(id) ?: return
+        current.value[id]?.unread?.keys?.forEach { messageNotifications.clear(Conversation(id, it)) }
         current.value -= id
         runtime.uploads.values.toList().forEach { it.cancel() }
         if (reading?.first == id) reading = null
@@ -509,11 +518,13 @@ class MeshService : Service() {
         val launch = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val online = current.value.values.count { it.online }
-        val unread = current.value.values.sumOf { it.unread.values.sum() }
+        val unread = if (messageNotifications.preferences.value.enabled)
+            current.value.values.sumOf { it.unread.values.sum() } else 0
         val summary = "已连接 $online / ${runtimes.size} 个群组" + if (unread == 0) "" else " · $unread 条未读"
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_mesh_status)
             .setContentTitle("LAN Mesh")
+            .setVisibility(Notification.VISIBILITY_SECRET)
             .setContentText(summary)
             .setContentIntent(launch).setOngoing(true).setOnlyAlertOnce(true).build()
     }

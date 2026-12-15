@@ -30,14 +30,16 @@ import java.util.UUID
 
 @Composable
 internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySettings: () -> Unit,
-    notificationsEnabled: Boolean, notificationSettings: () -> Unit, requestNotifications: () -> Unit) {
+    notificationsEnabled: Boolean, notificationSettings: () -> Unit, requestNotifications: () -> Unit,
+    initialChat: Conversation?, messageChannelEnabled: Boolean, messageSettings: () -> Unit) {
     val profile by service.profile.collectAsStateWithLifecycle()
     val groups by service.groups.collectAsStateWithLifecycle()
     val network by service.network.collectAsStateWithLifecycle()
-    var page by rememberSaveable { mutableStateOf("home") }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var page by rememberSaveable { mutableStateOf(if (initialChat == null) "home" else "group") }
+    var selected by rememberSaveable { mutableStateOf(initialChat?.group?.toString()) }
+    var direct by rememberSaveable { mutableStateOf(initialChat?.peer?.toString()) }
     val group = selected?.let { groups[UUID.fromString(it)] }
-    val back = { page = "home" }
+    val back = { direct = null; page = "home" }
     BackHandler(enabled = page != "home", onBack = back)
     val scheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFF75DBC9))
         else lightColorScheme(primary = Color(0xFF006B61), secondary = Color(0xFF42635D),
@@ -62,6 +64,7 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                                 onClick = { service.setNickname(name) }) { Text("保存昵称") }
                             val avatar by service.personalAvatar.collectAsStateWithLifecycle()
                             AvatarSettings(name, avatar.image, service::setAvatar)
+                            MessageSettings(service.messageNotifications, messageChannelEnabled, messageSettings)
                             NetworkRecognition(service)
                             UpdateSettings(service.updates)
                             ConnectionSettings(batteryRestricted, batterySettings, notificationsEnabled, notificationSettings)
@@ -75,7 +78,8 @@ internal fun MeshApp(service: MeshService, batteryRestricted: Boolean, batterySe
                         page = "group"
                         requestNotifications()
                     }
-                    page == "group" && group != null -> key(group.config.groupId) { GroupScreen(service, group, back) {
+                    page == "group" && group != null -> key(group.config.groupId) { GroupScreen(service, group, back,
+                        direct?.let(UUID::fromString), { direct = it?.toString() }) {
                         service.leave(group.config.groupId)
                         back()
                     } }
@@ -126,10 +130,7 @@ private fun FilledTonalCard(title: String, detail: String, state: String, image:
 
 @Composable
 internal fun Initial(name: String, image: String? = null) {
-    val bitmap = remember(image) { image?.let { encoded ->
-        runCatching { val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-    } }
+    val bitmap = remember(image) { avatarBitmap(image)?.asImageBitmap() }
     if (bitmap != null) {
         androidx.compose.foundation.Image(bitmap, contentDescription = null,
             modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)))
@@ -137,7 +138,7 @@ internal fun Initial(name: String, image: String? = null) {
     }
     Box(Modifier.size(42.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center) {
-        Text(name.takeIf { it.isNotEmpty() }?.let { String(Character.toChars(it.codePointAt(0))).uppercase() } ?: "#", color = MaterialTheme.colorScheme.onPrimaryContainer,
+        Text(avatarInitial(name), color = MaterialTheme.colorScheme.onPrimaryContainer,
             fontWeight = FontWeight.SemiBold)
     }
 }
@@ -256,17 +257,16 @@ private fun JoinScreen(service: MeshService, groups: Map<UUID, GroupView>, back:
 }
 
 @Composable
-private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit, leave: () -> Unit) {
+private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit,
+    peer: UUID?, selectPeer: (UUID?) -> Unit, leave: () -> Unit) {
     val network by service.network.collectAsStateWithLifecycle()
     var confirm by remember { mutableStateOf(false) }
     var members by rememberSaveable { mutableStateOf(false) }
-    var direct by rememberSaveable { mutableStateOf<String?>(null) }
     var edit by remember { mutableStateOf(false) }
     var unreadMenu by remember { mutableStateOf(false) }
-    val peer = direct?.let(UUID::fromString)
-    BackHandler(enabled = peer != null) { direct = null }
+    BackHandler(enabled = peer != null) { selectPeer(null) }
     if (peer != null) {
-        ScreenTitle(group.conversationName(peer), { direct = null })
+        ScreenTitle(group.conversationName(peer), { selectPeer(null) })
         val peerOnline = group.members.any { it.id == peer && it.online }
         Text("私聊 · ${group.config.name} · ${if (!group.online) "群组已断开" else if (peerOnline) "对方在线" else "对方离线，可先写草稿"}",
             style = MaterialTheme.typography.labelLarge)
@@ -288,7 +288,7 @@ private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit
                 DropdownMenuItem(text = { Text("${group.conversationName(id)} · $count 条未读") }, onClick = {
                     unreadMenu = false
                     members = false
-                    direct = id?.toString()
+                    selectPeer(id)
                 })
             }
         }
@@ -297,7 +297,7 @@ private fun GroupScreen(service: MeshService, group: GroupView, back: () -> Unit
         Tab(!members, onClick = { members = false }, text = { Text("群聊") })
         Tab(members, onClick = { members = true }, text = { Text("成员") })
     }
-    if (members) MemberList(group) { direct = it.id.toString() }
+    if (members) MemberList(group) { selectPeer(it.id) }
     else ChatPane(service, group, null)
     if (edit) {
         var name by rememberSaveable { mutableStateOf(group.config.name) }

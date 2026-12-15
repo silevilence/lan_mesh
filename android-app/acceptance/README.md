@@ -41,6 +41,7 @@ adb -s $serial shell am instrument -w -r @testArgs -e class 'org.lanmesh.android
 adb -s $serial shell am instrument -w -r @testArgs -e class org.lanmesh.android.GroupNetworkTest $runner
 adb -s $serial shell am instrument -w -r -e class org.lanmesh.android.OfficialUpdatesTest $runner
 adb -s $serial shell am instrument -w -r @testArgs -e class org.lanmesh.android.AvatarInteropTest $runner
+adb -s $serial shell am instrument -w -r @testArgs -e class org.lanmesh.android.MessageNotificationsTest $runner
 adb -s $serial emu redir del udp:39724
 ```
 
@@ -49,5 +50,7 @@ adb -s $serial emu redir del udp:39724
 网络策略测试注入公司 Wi-Fi、移动网络、家庭 Wi-Fi 的系统通知，通过两个 TCP 代理统计 JNI 实际拨号次数。更新测试在设备上读取本地清单样本，验证启动限频、手动检查与损坏包拒绝。若在调试应用的私有 cache 目录放入同包名、更高版本的签名 APK，命名为 `wrong.apk`（其他签名）和 `upgrade.apk`（当前调试签名），还会验证签名拒绝和接受。模拟器允许此应用安装未知来源应用时，测试还会打开系统安装确认并取消。
 
 头像测试使用两条 Android Leaf 会话与两台 Windows 测试中继，核对同名成员、群头像清空、PNG 文件字节和上限从 2 降至 1 后的边界。界面测试按头像颜色核对群聊和私聊中的文本、图片与文件气泡。
+
+消息通知测试需要解锁的专用模拟器。测试会授予通知权限，使用真实群聊、私聊和多分片文件，核对头像、摘要、静默通道和锁屏隐藏标志。测试会展开通知栏，分别点击私聊和群聊，验证只清除目标会话的未读消息，并在设置中切换消息提醒和内容预览。
 
 文件测试先用一个约 32 MiB 的临时文件验证暂存中与分片发送中停止，再确认另一份文件可以正常收发。双向补片完成后用系统文件选择器导出，校验 SHA256，并另外检查损坏文件的提示与复制错误。结束后在第一个窗口按 Ctrl+C 停止中继，并关闭专用模拟器。

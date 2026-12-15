@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -16,15 +17,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
     private var service by mutableStateOf<MeshService?>(null)
     private var batteryRestricted by mutableStateOf(false)
     private var notificationsEnabled by mutableStateOf(true)
+    private var messageChannelEnabled by mutableStateOf(true)
+    private var messageLink by mutableStateOf<Uri?>(null)
     private var explainNotification by mutableStateOf(false)
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         refreshNotifications()
@@ -38,22 +45,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        messageLink = intent.data
         bindService(Intent(this, MeshService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent {
             val connected = service
             if (connected == null) Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                 CircularProgressIndicator()
-            } else MeshApp(connected, batteryRestricted, ::openBatterySettings, notificationsEnabled, ::openNotificationSettings,
-                ::requestConnectionNotification)
+            } else key(messageLink?.toString()) {
+                val target = remember(connected) { connected.messageNotifications.resolve(messageLink) }
+                MeshApp(connected, batteryRestricted, ::openBatterySettings, notificationsEnabled,
+                    { openNotificationSettings(MeshService.CHANNEL) }, ::requestNotifications,
+                    target, messageChannelEnabled, { openNotificationSettings(MessageNotifications.CHANNEL) })
+            }
             if (explainNotification) AlertDialog(onDismissRequest = { explainNotification = false },
-                title = { Text("显示群组连接通知？") },
-                text = { Text("通知会显示已连接的群组数。关闭通知也可以收发消息，稍后可在后台连接设置中开启。") },
+                title = { Text("允许显示通知？") },
+                text = { Text("通知栏会显示群组连接状态和静默的新消息提醒。可在设置中关闭消息提醒或隐藏消息内容。拒绝后仍能收发消息。") },
                 confirmButton = { TextButton(onClick = {
                     explainNotification = false
                     if (Build.VERSION.SDK_INT >= 33) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }) { Text("继续") } },
                 dismissButton = { TextButton(onClick = { explainNotification = false }) { Text("暂不开启") } })
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.data == null) return
+        if (service != null && service?.messageNotifications?.resolve(intent.data) == null) return
+        setIntent(intent)
+        messageLink = intent.data
     }
 
     override fun onStart() {
@@ -74,7 +94,7 @@ class MainActivity : ComponentActivity() {
         refreshNotifications()
     }
 
-    internal fun requestConnectionNotification() {
+    private fun requestNotifications() {
         val prefs = getSharedPreferences("connection_ui", MODE_PRIVATE)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("explained", false)) {
@@ -87,12 +107,14 @@ class MainActivity : ComponentActivity() {
         val manager = getSystemService(NotificationManager::class.java)
         notificationsEnabled = manager.areNotificationsEnabled() &&
             manager.getNotificationChannel(MeshService.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+        messageChannelEnabled = manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(MessageNotifications.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
-    private fun openNotificationSettings() {
+    private fun openNotificationSettings(channel: String) {
         val manager = getSystemService(NotificationManager::class.java)
-        val intent = if (manager.areNotificationsEnabled() && manager.getNotificationChannel(MeshService.CHANNEL) != null)
-            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, MeshService.CHANNEL)
+        val intent = if (manager.areNotificationsEnabled() && manager.getNotificationChannel(channel) != null)
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, channel)
         else Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         startActivity(intent.putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
     }
@@ -104,6 +126,30 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 android.net.Uri.fromParts("package", packageName, null)))
         }
+    }
+}
+
+@Composable
+internal fun MessageSettings(notices: MessageNotifications, channelEnabled: Boolean, openSettings: () -> Unit) {
+    val preferences by notices.preferences.collectAsStateWithLifecycle()
+    Text("消息通知", style = MaterialTheme.typography.titleMedium)
+    NotificationSwitch("新消息提醒", preferences.enabled) { notices.configure(preferences.copy(enabled = it)) }
+    if (preferences.enabled) {
+        NotificationSwitch("隐藏消息内容", preferences.hideContent) { notices.configure(preferences.copy(hideContent = it)) }
+        if (!channelEnabled) {
+            Text("系统已关闭新消息通知。", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = openSettings) { Text("打开系统通知设置") }
+        } else Text(if (preferences.hideContent) "仅显示会话名称、头像和未读数。" else "静默显示最新消息摘要，不在锁屏上显示。",
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun NotificationSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked, onCheckedChange = null)
     }
 }
 

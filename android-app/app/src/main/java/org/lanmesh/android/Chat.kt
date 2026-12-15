@@ -18,7 +18,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -46,10 +48,6 @@ internal fun ChatPane(service: MeshService, group: GroupView, peer: UUID?) {
     val id = group.config.groupId
     val draft = group.drafts[peer].orEmpty()
     val canSend = group.online && (peer == null || group.members.any { it.id == peer && it.online })
-    LifecycleResumeEffect(id, peer) {
-        service.readConversation(id, peer)
-        onPauseOrDispose { service.closeConversation(id, peer) }
-    }
     val context = LocalContext.current
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedName by remember { mutableStateOf<String?>(null) }
@@ -92,6 +90,14 @@ internal fun ChatPane(service: MeshService, group: GroupView, peer: UUID?) {
         if (scroll.firstVisibleItemIndex <= 1 || entries.firstOrNull()?.own == true) scroll.scrollToItem(0)
     }
     val preview = previewId?.let { row -> group.messages.find { it.id.toString() == row } }
+    // Resolve notification navigation in the same composition as resume. The
+    // previously visible conversation must not briefly be marked read first.
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val reading = lifecycle == Lifecycle.State.RESUMED && preview?.path == null && picked == null
+    DisposableEffect(service, id, peer, reading) {
+        if (reading) service.readConversation(id, peer)
+        onDispose { if (reading) service.closeConversation(id, peer) }
+    }
     if (preview?.path != null) {
         BackHandler { previewId = null }
         AttachmentPreview(preview, onBack = { previewId = null }, save = { export(preview) })

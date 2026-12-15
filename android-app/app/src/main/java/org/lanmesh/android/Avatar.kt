@@ -28,6 +28,31 @@ internal data class PersonalAvatar(val revision: Long, val image: String?) {
     fun json() = JSONObject().put("revision", revision).put("image", image ?: JSONObject.NULL)
 }
 
+internal fun avatarBitmap(image: String?): Bitmap? = image?.let {
+    runCatching {
+        val bytes = Base64.decode(it, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+}
+
+internal fun avatarInitial(name: String): String =
+    if (name.isBlank()) "#" else String(Character.toChars(name.codePointAt(0))).uppercase()
+
+internal fun notificationAvatar(name: String, image: String?): Bitmap {
+    avatarBitmap(image)?.let { return it }
+    val icon = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 48f
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+        color = 0xFF003B34.toInt()
+    }
+    val canvas = Canvas(icon)
+    canvas.drawColor(0xFF9DF2E0.toInt())
+    canvas.drawText(avatarInitial(name), 48f, 48f - (paint.ascent() + paint.descent()) / 2, paint)
+    return icon
+}
+
 internal suspend fun Context.avatarThumbnail(uri: Uri): String = withContext(Dispatchers.IO) {
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
