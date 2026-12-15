@@ -1,0 +1,67 @@
+.tray-popup, #unread-list {
+  --surface: #fff;
+  --text: #1e3046;
+  --secondary: #536579;
+  --hover: #edf3fc;
+  --rule: #d8e1ec;
+  --link: #2457ad;
+  --badge: #c83c31;
+}
+@media (prefers-color-scheme: dark) {
+  .tray-popup {
+    color-scheme: dark;
+    --surface: #222428;
+    --text: #f3f5f8;
+    --secondary: #b1b8c4;
+    --hover: #30353d;
+    --rule: #454a52;
+    --link: #80b6ff;
+    --badge: #d63f35;
+  }
+}
+html:has(> .tray-popup) { background: transparent; }
+.tray-popup {
+  margin: 0; height: 100vh; box-sizing: border-box;
+  display: grid; grid-template-rows: minmax(0, 1fr) 46px;
+  font: 15px/1.4 "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 12px;
+  overflow: hidden; user-select: none;
+}
+.tray-popup main { overflow: auto; scrollbar-width: thin; padding: 6px; }
+.tray-popup footer {
+  display: flex; align-items: center; justify-content: space-between;
+  border-top: 1px solid var(--rule); margin: 0 14px;
+}
+.tray-popup footer button {
+  color: var(--link); font: inherit; font-size: 14px; border: none;
+  padding: 6px 4px; background: transparent; cursor: pointer;
+}
+.tray-popup footer button:hover { text-decoration: underline; text-underline-offset: 3px; }
+button.unread-row {
+  box-sizing: border-box; display: grid; align-items: center;
+  grid-template-columns: 42px minmax(0, 1fr) auto; gap: 12px;
+  width: 100%; height: 66px; padding: 0 12px; text-align: left;
+  background: var(--surface); color: var(--text); font: inherit;
+  border: none; border-radius: 8px; cursor: pointer;
+}
+button.unread-row:hover { background: var(--hover); filter: none; }
+.unread-avatar {
+  display: grid; place-items: center; width: 42px; height: 42px;
+  background: #dbe7fb; border-radius: 11px; color: #2d5593;
+  overflow: hidden; font-size: 19px; font-weight: 650;
+}
+.unread-avatar.person { border-radius: 50%; background: #d5eee8; color: #176659; }
+.unread-avatar img { width: 100%; height: 100%; object-fit: cover; min-width: 0; min-height: 0; }
+.unread-text { display: grid; min-width: 0; gap: 3px; }
+.unread-text > span:first-child { display: flex; align-items: baseline; gap: 8px; }
+.unread-text > span, .unread-text strong, .unread-text small {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.unread-text strong { font-weight: 650; }
+.unread-text small { max-width: 48%; font-size: 12px; color: var(--secondary); }
+.unread-text > span:last-child { color: var(--secondary); font-size: 13px; }
+.unread-count {
+  min-width: 19px; box-sizing: border-box; padding: 0 5px; border-radius: 12px;
+  color: white; background: var(--badge); font: 600 12px/19px "Segoe UI", sans-serif;
+  text-align: center; font-variant-numeric: tabular-nums;
+}

@@ -1,3 +1,4 @@
+use crate::tray_preview;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{
@@ -22,6 +23,7 @@ impl Default for TraySettings {
 
 pub(crate) fn setup(app: &mut App) -> tauri::Result<()> {
     app.manage(TraySettings::default());
+    app.manage(std::sync::Mutex::new(tray_preview::Preview::default()));
     let open_main = MenuItem::with_id(app, "open-main-window", "打开主界面", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit-application", "退出程序", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_main, &exit])?;
@@ -29,7 +31,7 @@ pub(crate) fn setup(app: &mut App) -> tauri::Result<()> {
         .default_window_icon()
         .cloned()
         .expect("the application bundle must provide an icon");
-    TrayIconBuilder::with_id("lan-mesh-tray")
+    TrayIconBuilder::with_id(tray_preview::ICON_ID)
         .icon(icon)
         .tooltip("LAN Mesh")
         .menu(&menu)
@@ -40,6 +42,15 @@ pub(crate) fn setup(app: &mut App) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            match event {
+                TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. } => {
+                    return tray_preview::hover(tray.app_handle(), rect);
+                }
+                TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. } => {
+                    tray_preview::hide(tray.app_handle());
+                }
+                _ => return,
+            }
             if matches!(
                 event,
                 TrayIconEvent::Click {
@@ -61,6 +72,10 @@ pub(crate) fn setup(app: &mut App) -> tauri::Result<()> {
         .expect("the application must provide the main window");
     let event_window = window.clone();
     window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            // A hidden preview must not keep the process alive after main closes.
+            event_window.app_handle().exit(0);
+        }
         if let WindowEvent::CloseRequested { api, .. } = event {
             let settings = event_window.state::<TraySettings>();
             if settings.close_to_tray.load(Ordering::Relaxed) {
@@ -119,6 +134,7 @@ fn should_show_tray_hint(window: &tauri::WebviewWindow) -> bool {
 }
 
 pub(crate) fn show_main_window(app: &AppHandle) {
+    tray_preview::hide(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();

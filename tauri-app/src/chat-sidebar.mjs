@@ -206,7 +206,7 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
     return row;
   }
   function renderMembers() {
-    const unread = [...(state.unread || [])].some((key) => key !== "group");
+    const unread = [...(state.unread?.keys() || [])].some((key) => key !== "group");
     nav[1].classList.toggle("unread", unread);
     nav[1].setAttribute("aria-label", unread ? "成员，有未读单聊" : "成员");
     const known = new Set(state.members.map((member) => member.device_id));

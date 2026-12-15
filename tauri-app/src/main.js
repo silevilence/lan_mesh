@@ -1,6 +1,7 @@
 import { avatarEditor, paintAvatar } from "./avatars.mjs";
 import { createTimeline } from "./chat-timeline.mjs";
 import { createSidebar } from "./chat-sidebar.mjs";
+import { setupTray } from "./tray.mjs";
 import { setupUpdates } from "./update-ui.mjs";
 import { $ } from "./dom.mjs";
 import { setupGroupForms } from "./group-forms.mjs";
@@ -54,10 +55,11 @@ const nicknameOf = (payload) => payload?.sender_nickname ?? payload?.senderNickn
 function loadSettings() {
   const defaults = {
     sendKey: "ctrl_enter", nickname: "", closeToTray: true,
-    notificationsEnabled: true, retainInstaller: true,
+    notificationsEnabled: true, trayPreview: true, retainInstaller: true,
   };
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem("lanMeshSettings") || "{}") };
+    const saved = JSON.parse(localStorage.getItem("lanMeshSettings") || "{}");
+    return { ...defaults, trayPreview: saved.notificationsEnabled ?? true, ...saved };
   } catch (err) {
     recordIssue("读取设置失败，已使用默认设置", err);
     return defaults;
@@ -70,6 +72,7 @@ async function saveSettings() {
   $("send-key").value = state.settings.sendKey;
   $("close-to-tray").checked = state.settings.closeToTray;
   $("notifications-enabled").checked = state.settings.notificationsEnabled;
+  tray.sync();
   $("retain-installer").checked = state.settings.retainInstaller;
   await syncDesktopSettings();
   renderSendHint();
@@ -95,6 +98,7 @@ const { renderSessionList, renderMembers, renderTransfers, showChat } = createSi
 });
 const { openCreateDialog, openJoinDialog, loadNetworkInterfaces } = setupGroupForms({ state, call, setSession, renderSessionList, loadSavedGroups });
 const messages = $("messages");
+const tray = setupTray({ state, call, listen, openNotificationTarget, recordIssue });
 const events = $("events");
 
 const eventLines = [];
@@ -156,7 +160,7 @@ function senderNickname() {
 
 function conversationsFor(groupId) {
   if (!state.conversations.has(groupId)) {
-    state.conversations.set(groupId, { groupMessages: [], directMessages: new Map(), transfers: new Map(), drafts: new Map(), unread: new Set() });
+    state.conversations.set(groupId, { groupId, groupMessages: [], directMessages: new Map(), transfers: new Map(), drafts: new Map(), unread: new Map() });
   }
   return state.conversations.get(groupId);
 }
@@ -180,12 +184,12 @@ function restoreDraft() {
 
 let navigationVersion = 0;
 
-function setSession(session, groupName = "") {
+function setSession(session, groupName = "", deviceId = null) {
   navigationVersion++;
   session.group_name = groupName || session.group_name || groupNameOf(session);
   saveDraft();
   state.session = session;
-  state.selected = { type: "group" };
+  state.selected = deviceId ? { type: "direct", id: deviceId } : { type: "group" };
   state.members = [];
   state.routes = [];
   state.neighbors = [];
@@ -237,6 +241,7 @@ async function loadSavedGroups() {
       }
     }
     state.savedGroups = groups;
+    tray.sync();
     const active = groups.find((g) => g.group_id === state.session?.group_id);
     if (active) { Object.assign(state.session, active); updateSessionStatus(active.status); }
     renderSessionList();
@@ -339,24 +344,32 @@ function renderConversation() {
   markConversationRead();
 }
 
+function readingChat() {
+  return state.selected && state.view === "chat" && !document.hidden && document.hasFocus() &&
+    $("chat-pane").getClientRects().length && !document.querySelector("dialog[open]");
+}
+
 function markConversationRead() {
-  if (!state.selected || state.view !== "chat" || !$("chat-pane").getClientRects().length || document.hidden) return;
+  if (!readingChat()) return;
   if (state.unread.delete(state.selected.id || "group")) {
+    tray.sync();
     renderSessionList();
     renderMembers();
   }
 }
 
-function markUnread(chat, key) {
-  if (chat.unread.has(key)) return;
-  if (chat.unread === state.unread && (state.selected?.id || "group") === key &&
-      state.view === "chat" && $("chat-pane").getClientRects().length && !document.hidden) return;
-  chat.unread.add(key);
+function markUnread(chat, key, item) {
+  if (chat.unread === state.unread && (state.selected?.id || "group") === key && readingChat()) return;
+  const first = !chat.unread.has(key);
+  tray.receive(chat, key, item);
+  if (!first) return;
   renderSessionList();
   if (chat.unread === state.unread) renderMembers();
 }
 
 document.addEventListener("visibilitychange", markConversationRead);
+window.addEventListener("focus", markConversationRead);
+document.addEventListener("close", markConversationRead, true);
 function pushMessage(list, item, visible = true) {
   item.at ??= Date.now();
   let index = list.length;
@@ -391,12 +404,12 @@ function addIncoming(message, groupId) {
     const peer = source === self ? target.device_id ?? target.deviceId : source;
     if (!chat.directMessages.has(peer)) chat.directMessages.set(peer, []);
     pushMessage(chat.directMessages.get(peer), item, current);
-    if (!item.mine) markUnread(chat, peer);
+    if (!item.mine) markUnread(chat, peer, item);
     if (current && learnedNickname) { renderMembers(); renderConversation(); }
     return;
   }
   pushMessage(chat.groupMessages, item, current);
-  if (!item.mine) markUnread(chat, "group");
+  if (!item.mine) markUnread(chat, "group", item);
   if (current && learnedNickname) { renderMembers(); renderConversation(); }
 }
 
@@ -425,6 +438,7 @@ async function refreshMembers() {
     if (state.session?.group_id !== groupId) return;
     syncMemberNicknames(state.nicknames, memberList);
     state.members = memberList.sort((a, b) => text(a.device_id).localeCompare(text(b.device_id)));
+    tray.membersChanged(groupId, memberList);
     state.routes = statusSnapshot.routes;
     state.neighbors = statusSnapshot.neighbors || [];
     renderMembers();
@@ -444,12 +458,12 @@ async function announceNickname() {
   await refreshMembers();
 }
 
-async function activateSavedGroup(group) {
+async function activateSavedGroup(group, deviceId = null) {
   const version = ++navigationVersion;
   try {
     const active = await call("activate_saved_group", { groupId: group.group_id });
     if (version !== navigationVersion) return false;
-    setSession(active, active.group_name);
+    setSession(active, active.group_name, deviceId);
     return true;
   } catch (err) {
     reportError("打开群组失败", err);
@@ -503,6 +517,7 @@ async function deleteSavedGroup(group) {
     await call(command, { groupId: group.group_id });
     forgetRelayGroup(group.group_id);
     state.conversations.delete(group.group_id);
+    tray.sync();
     if (group.group_id === state.session?.group_id) clearSession();
     await loadSavedGroups();
     setStatus("已删除群组记录");
@@ -591,11 +606,11 @@ function addReceivedFile(payload) {
     const peer = payload.from === state.session?.device_id ? payload.target_device_id : payload.from;
     if (!chat.directMessages.has(peer)) chat.directMessages.set(peer, []);
     pushMessage(chat.directMessages.get(peer), item, current);
-    if (!item.mine) markUnread(chat, peer);
+    if (!item.mine) markUnread(chat, peer, item);
     return item;
   }
   pushMessage(chat.groupMessages, item, current);
-  if (!item.mine) markUnread(chat, "group");
+  if (!item.mine) markUnread(chat, "group", item);
   return item;
 }
 
@@ -647,15 +662,18 @@ async function retryTransfer(item) {
 
 async function openNotificationTarget(data = {}) {
   const version = ++navigationVersion;
-  await call("open_main_window");
   if (!state.savedGroups.some((item) => item.group_id === data.groupId)) await loadSavedGroups();
   const group = state.savedGroups.find((item) => item.group_id === data.groupId);
   if (version !== navigationVersion) return;
-  if (group && group.group_id !== state.session?.group_id && !await activateSavedGroup(group)) return;
-  if (data.groupId !== state.session?.group_id) return;
-  state.view = "chat";
-  if (data.deviceId) openDirect(data.deviceId);
-  else openGroup();
+  if (group) {
+    state.view = "chat";
+    if (group.group_id !== state.session?.group_id) {
+      if (group.status === "unreachable") setSession({ ...group }, group.group_name, data.deviceId);
+      else await activateSavedGroup(group, data.deviceId);
+    } else if (data.deviceId) openDirect(data.deviceId);
+    else openGroup();
+  }
+  await call("open_main_window");
 }
 
 $("welcome-create").onclick = openCreateDialog;
@@ -699,6 +717,7 @@ $("save-settings").addEventListener("click", async () => {
   state.settings.sendKey = $("send-key").value;
   state.settings.closeToTray = $("close-to-tray").checked;
   state.settings.notificationsEnabled = $("notifications-enabled").checked;
+  state.settings.trayPreview = $("tray-preview").checked;
   state.settings.retainInstaller = $("retain-installer").checked;
   try {
     if (profileAvatar.dirty) { await call("set_personal_avatar", {image: profileAvatar.image}); profileAvatar.reset(profileAvatar.image, state.settings.nickname); }
@@ -923,7 +942,10 @@ if (listen) {
       if (name === "mesh://transfer-progress") return rememberTransfer(payload);
       if (name === "mesh://update-package-ready") return markUpdatePackageReady(payload);
       if (name === "mesh://neighbor-offline") markInterruptedTransfers(payload.group_id, payload.neighbor_id);
-      if (payload?.group_id && payload.group_id !== state.session?.group_id) return;
+      if (payload?.group_id && payload.group_id !== state.session?.group_id) {
+        if (name === "mesh://member-changed") tray.refreshSender(payload.group_id, payload.device_id);
+        return;
+      }
       if (name === "mesh://member-changed" && payload.nickname_updated) {
         const nickname = cleanNickname(payload.nickname);
         if (nickname) state.nicknames.set(payload.device_id, nickname);
@@ -953,6 +975,7 @@ $("nickname").value = state.settings.nickname;
 $("send-key").value = state.settings.sendKey;
 $("close-to-tray").checked = state.settings.closeToTray;
 $("notifications-enabled").checked = state.settings.notificationsEnabled;
+$("tray-preview").checked = state.settings.trayPreview;
 $("retain-installer").checked = state.settings.retainInstaller;
 renderSendHint();
 void syncDesktopSettings().catch((err) => reportError("应用桌面设置失败", err));

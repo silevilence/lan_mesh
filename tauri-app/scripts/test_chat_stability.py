@@ -167,7 +167,7 @@ def exercise_recovery(page):
     click("#leave-button")
     click("#action-accept")
     expect(confirmation).not_to_be_visible()
-    assert page.evaluate("calls.some(c => c[0] === 'delete_saved_group' && c[1].groupId === 'g')")
+    page.wait_for_function("calls.some(c => c[0] === 'delete_saved_group' && c[1].groupId === 'g')")
     print("960px: original DM recipient, reconnect draft, per-link transfer recovery, duplicate names and exit consequences")
 
 

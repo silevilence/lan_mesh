@@ -9,6 +9,7 @@ mod persistence;
 mod state;
 mod transfers;
 mod tray;
+mod tray_preview;
 mod updates;
 mod views;
 
@@ -62,6 +63,9 @@ pub fn run() {
             tray::set_close_to_tray,
             tray::open_main_window,
             tray::is_main_window_visible,
+            tray_preview::set_tray_unread,
+            tray_preview::subscribe_tray_preview,
+            tray_preview::tray_action,
             notifications::set_notifications_enabled,
             updates::check_update,
             updates::install_update,

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LAN Mesh 未读消息</title>
+  <link rel="stylesheet" href="tray.css">
+</head>
+<body class="tray-popup">
+  <main id="preview-list" aria-label="未读消息"></main>
+  <footer>
+    <button id="ignore" title="停止本轮提醒，保留聊天列表中的未读标记">忽略全部</button>
+    <button id="all">查看全部</button>
+  </footer>
+  <script type="module">
+    import { renderRows } from "./tray.mjs";
+    const { Channel, invoke } = window.__TAURI__.core;
+    const updates = new Channel();
+    const action = payload => invoke("tray_action", { payload });
+    updates.onmessage = rows => {
+      renderRows(document.getElementById("preview-list"), rows, ({groupId, deviceId}) =>
+        action({ type: "open", groupId, deviceId }));
+      document.getElementById("ignore").onclick = () => action({ type: "ignore", order: rows[0]?.order || 0 });
+      document.getElementById("all").onclick = () => action({ type: "all" });
+    };
+    await invoke("subscribe_tray_preview", { updates });
+  </script>
+</body>
+</html>

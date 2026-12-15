@@ -6,6 +6,7 @@
     <title>LAN Mesh</title>
     <link rel="icon" href="icon.png" />
     <link rel="stylesheet" href="src/app.css" />
+    <link rel="stylesheet" href="src/tray.css" />
   </head>
   <body>
     <main class="app">
@@ -119,6 +120,13 @@
               <span class="toggle-copy">
                 <strong>隐藏或最小化时显示新消息通知</strong>
                 <span class="hint">窗口可见时不会弹出系统通知。</span>
+              </span>
+            </label>
+            <label class="check-row">
+              <input id="tray-preview" type="checkbox" checked />
+              <span class="toggle-copy">
+                <strong>有未读消息时闪烁托盘头像</strong>
+                <span class="hint">鼠标移到托盘图标上可查看发送者和消息摘要。</span>
               </span>
             </label>
             <label class="check-row">
@@ -274,6 +282,15 @@
       </form>
     </dialog>
 
+    <dialog id="unread-dialog" aria-labelledby="unread-heading">
+      <div class="modal">
+        <div class="modal-head">
+          <h1 id="unread-heading">未读消息</h1>
+          <button id="close-unread" type="button" class="ghost" autofocus>关闭</button>
+        </div>
+        <div id="unread-list"></div>
+      </div>
+    </dialog>
     <dialog id="action-dialog" aria-labelledby="action-heading">
       <form method="dialog" class="modal">
         <h1 id="action-heading"></h1>
