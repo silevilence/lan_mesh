@@ -4,10 +4,13 @@ use crate::{
     network::announcement_targets,
     persistence::{GroupStore, PersistedGroup},
 };
-use lan_mesh_core::{DeviceId, DeviceRole, GroupId, NeighborId, Session, SessionEvent};
+use lan_mesh_core::{
+    DeviceId, DeviceRole, GroupId, NeighborId, NetworkError, Session, SessionEvent,
+};
 use std::{
     collections::HashMap,
     future::Future,
+    io::ErrorKind,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     pin::Pin,
@@ -774,6 +777,13 @@ async fn direct_neighbor_id(runtime: &GroupRuntime) -> Option<NeighborId> {
         .map(|item| item.neighbor_id)
 }
 
+fn can_retry_relay_port(bind_addr: SocketAddr, err: &std::io::Error) -> bool {
+    // Windows reports WSAEACCES when a previously usable port is now excluded.
+    bind_addr.port() != 0
+        && (err.kind() == ErrorKind::AddrInUse
+            || (cfg!(windows) && err.raw_os_error() == Some(10013)))
+}
+
 async fn establish_relay(
     group: &mut PersistedGroup,
     session: &Session,
@@ -784,7 +794,14 @@ async fn establish_relay(
         .unwrap_or("0.0.0.0:0")
         .parse::<SocketAddr>()
         .map_err(|err| format!("invalid saved relay bind address: {err}"))?;
-    let local_addr = session.listen(bind_addr).await.map_err(err_string)?;
+    let local_addr = match session.listen(bind_addr).await {
+        Err(NetworkError::Io(err)) if can_retry_relay_port(bind_addr, &err) => {
+            let mut automatic = bind_addr;
+            automatic.set_port(0);
+            session.listen(automatic).await.map_err(err_string)?
+        }
+        result => result.map_err(err_string)?,
+    };
     let neighbor_id = if group.role == DeviceRole::Leaf {
         let addr = group
             .relay_addr

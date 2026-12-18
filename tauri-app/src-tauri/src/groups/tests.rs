@@ -346,6 +346,74 @@ fn tempfile_dir() -> PathBuf {
     std::env::temp_dir().join(format!("lan-mesh-policy-{}", uuid::Uuid::new_v4()))
 }
 
+#[test]
+fn relay_port_retry_only_applies_to_port_conflicts_on_a_fixed_port() {
+    let fixed = SocketAddr::from(([0, 0, 0, 0], 54910));
+    let automatic = SocketAddr::from(([0, 0, 0, 0], 0));
+    let busy = std::io::Error::from(ErrorKind::AddrInUse);
+    let missing_ip = std::io::Error::from(ErrorKind::AddrNotAvailable);
+    assert!(can_retry_relay_port(fixed, &busy));
+    assert!(!can_retry_relay_port(automatic, &busy));
+    assert!(!can_retry_relay_port(fixed, &missing_ip));
+    #[cfg(windows)]
+    {
+        let reserved = std::io::Error::from_raw_os_error(10013);
+        assert!(can_retry_relay_port(fixed, &reserved));
+        assert!(!can_retry_relay_port(automatic, &reserved));
+    }
+}
+
+#[tokio::test]
+async fn joined_relay_replaces_an_occupied_port_and_reuses_the_saved_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("groups.json");
+    let id = GroupId::new();
+    let (upstream, addr) =
+        Session::create_group(DeviceId::new(), id, "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+    let groups = Groups::load(path.clone());
+    let mut request = leaf_request(id, None);
+    request.relay_addr = addr;
+    request.local_ip = Some(addr.ip());
+    let original = groups.join_leaf(request).await.unwrap().snapshot;
+    groups.shutdown().await;
+
+    let old_addr: SocketAddr = original.bind_addr.unwrap().parse().unwrap();
+    let _occupied = std::net::TcpListener::bind(old_addr).unwrap();
+    let groups = Groups::load(path.clone());
+    let restored = groups.retry(id).await.unwrap();
+    assert!(restored.neighbor_id.is_some());
+    assert_eq!(restored.snapshot.device_id, original.device_id);
+    assert_eq!(restored.snapshot.availability, GroupAvailability::Connected);
+    let new_addr: SocketAddr = restored.snapshot.bind_addr.unwrap().parse().unwrap();
+    assert_eq!(new_addr.ip(), old_addr.ip());
+    assert_ne!(new_addr.port(), 0);
+    assert_ne!(new_addr.port(), old_addr.port());
+    groups.shutdown().await;
+
+    let groups = Groups::load(path);
+    let saved = groups.snapshot(id).await.unwrap();
+    assert_eq!(saved.bind_addr, Some(new_addr.to_string()));
+    groups.restore_all().await;
+    let restarted = groups.snapshot(id).await.unwrap();
+    assert_eq!(restarted.availability, GroupAvailability::Connected);
+    assert_eq!(restarted.bind_addr, saved.bind_addr);
+    let peer = Session::leaf(DeviceId::new(), id);
+    peer.connect(new_addr, None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while peer.connected_relay_address().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(peer.connected_relay_address().await, Some(new_addr));
+    peer.destroy().await;
+    groups.shutdown().await;
+    upstream.destroy().await;
+}
+
 #[tokio::test]
 async fn saved_relay_serves_signed_settings_after_owner_goes_offline() {
     let dir = tempfile::tempdir().unwrap();
