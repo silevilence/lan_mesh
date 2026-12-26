@@ -253,7 +253,9 @@ pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: a
 .modal p { overflow-wrap: anywhere; }
 
 .attachment-card { display: grid; justify-items: start; gap: 6px; max-width: 100%; min-width: min(180px, 100%); padding: 10px 14px; border: 1px solid var(--line); border-inline-start: 4px solid #66778a; border-radius: 8px; background: white; overflow-wrap: anywhere; }
-.attachment-type { font-size: 12px; font-weight: 600; color: #46586b; }
+.attachment-type { display: flex; justify-content: space-between; width: 100%; gap: 8px; font-size: 12px; font-weight: 600; color: #46586b; }
+.attachment-type span { color: var(--accent); font-variant-numeric: tabular-nums; }
+.attachment-card progress { display: block; width: auto; justify-self: stretch; min-width: 0; height: 12px; }
 .attachment-image { border-inline-start-color: #257257; }
 .attachment-video { border-inline-start-color: #73549d; }
 .attachment-video button::before { content: "▶ "; }

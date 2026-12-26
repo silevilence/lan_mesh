@@ -1,6 +1,6 @@
 import { avatarEditor, paintAvatar } from "./avatars.mjs";
 import { $, emptyItem } from "./dom.mjs";
-import { groupExitLabel, visibleMembers } from "./ui-model.mjs";
+import { canResume, formatBytes, groupExitLabel, transferredBytes, transferSpeed, transferStatus, visibleMembers } from "./ui-model.mjs";
 
 // Existing rows keep their positions. A newly discovered device or transfer is
 // appended, even if its name or ID sorts before the item under the pointer.
@@ -66,7 +66,7 @@ function contactRow(withOptions) {
 
 export function createSidebar({ state, call, displayName, routeLabel, openGroup, openDirect, activateSavedGroup,
   retrySavedGroup, deleteSavedGroup, openJoinDialog, reviewGroup, showIssue, reportError,
-  saveReceivedFile, retryTransfer, formatBytes, transferredBytes, transferSpeed, markConversationRead }) {
+  saveReceivedFile, retryTransfer, markConversationRead }) {
   const groups = listView($("session-list"));
   const members = listView($("member-list"));
   const files = listView($("transfers"));
@@ -236,34 +236,20 @@ export function createSidebar({ state, call, displayName, routeLabel, openGroup,
       const channel = item.target_device_id ? "单聊" : "群聊";
       const peer = incoming ? displayName(item.from) : (item.target_device_id ? displayName(item.target_device_id) : "全体成员");
       const label = incoming ? "来自" : "发给";
-      const size = formatBytes(transferredBytes(item)) + " / " + formatBytes(item.total_size);
-      const statuses = { failed: item.error?.startsWith("hash mismatch:") ? "校验失败" : "传输中断",
-        interrupted: "上次传输的连接已断开", requesting: "正在请求续传", waiting: "已请求续传，等待分片",
-        done: item.exported ? "已另存" : "已完成" };
-      detail.textContent = channel + " · " + label + peer + "\n" + size + " · " +
-        (statuses[item.status] || formatBytes(Math.round(transferSpeed(item))) + "/s");
+      const size = item.total_size == null ? "" : formatBytes(transferredBytes(item)) + " / " + formatBytes(item.total_size) + " · ";
+      detail.textContent = channel + " · " + label + peer + "\n" + size +
+        (transferStatus(item) || formatBytes(Math.round(transferSpeed(item))) + "/s");
       detail.title = detail.textContent;
       progress.setAttribute("aria-label", title.textContent);
       progress.max = item.chunk_count || 1;
       progress.value = item.done_chunks || 0;
       inspect.hidden = !failed;
-      retry.hidden = !(failed || item.status === "interrupted" || item.status === "waiting") || item.done_chunks >= item.chunk_count;
+      retry.hidden = !canResume(item);
       save.hidden = !incoming || item.status !== "done" || !item.path;
       const issueKey = "file:" + item.group_id + ":" + item.file_id;
       inspect.onclick = () => showIssue("文件传输失败 · " + name, item.error || "连接中断", issueKey, item.failedAt);
       save.onclick = () => saveReceivedFile(item);
-      retry.onclick = async () => {
-        try { await retryTransfer(item); }
-        catch (err) {
-          if (item.status === "done") return;
-          item.status = "failed";
-          item.error = String(err);
-          item.failedAt = Date.now();
-          reportError("文件续传失败", item.error, undefined, { key: issueKey, at: item.failedAt,
-            context: "群组：" + item.group_id + "\n文件：" + name + " (" + item.file_id + ")" });
-          renderTransfers();
-        }
-      };
+      retry.onclick = () => retryTransfer(item);
     }
     return { node, update };
   }

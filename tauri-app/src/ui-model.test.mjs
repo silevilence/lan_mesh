@@ -1,15 +1,40 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  canResume,
   conversationPresentation,
   displayName,
   decodeShare,
   encodeShare,
+  fileMessageState,
   groupExitLabel,
+  missingChunks,
   routeLabel,
   syncMemberNicknames,
   visibleMembers,
 } from "./ui-model.mjs";
+
+test("file progress keeps incomplete attachments unavailable until verification", () => {
+  const transfer = { direction: "incoming", status: "running", done_chunks: 2, chunk_count: 3,
+    path: "cache/notes.txt", preview_id: "notes" };
+  assert.deepEqual(fileMessageState(transfer), { status: "接收中", percent: 66 });
+  transfer.done_chunks = 3;
+  assert.deepEqual(fileMessageState(transfer), { status: "接收中", percent: 99 });
+  transfer.status = "done";
+  assert.equal(fileMessageState(transfer).percent, undefined);
+  assert.equal(fileMessageState(transfer).preview_id, "notes");
+  assert.equal(fileMessageState(transfer).path, transfer.path);
+});
+
+test("the file card and transfer panel can retry all chunks after a hash mismatch", () => {
+  const transfer = { direction: "incoming", status: "failed", error: "hash mismatch: bad data",
+    chunk_count: 3, done_chunks: 0, chunks: new Set() };
+  assert.deepEqual(fileMessageState(transfer), { status: "校验失败", percent: 0 });
+  assert.equal(canResume(transfer), true);
+  assert.deepEqual(missingChunks(transfer), [0, 1, 2]);
+  transfer.status = "requesting";
+  assert.equal(canResume(transfer), false);
+});
 
 test("a device is direct only when the neighbor identifies itself as that device", () => {
   const member = { device_id: "remote", online: true };

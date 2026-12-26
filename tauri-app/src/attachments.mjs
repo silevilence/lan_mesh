@@ -17,11 +17,33 @@ export function createAttachmentCard(body, item, preview) {
   const badge = document.createElement("span");
   badge.className = "attachment-type";
   badge.textContent = label;
+  const percent = document.createElement("span");
+  badge.append(percent);
   const filename = document.createElement("strong");
   filename.textContent = name;
   body.append(badge, filename);
+  const progress = document.createElement("progress");
+  progress.max = 100;
+  progress.setAttribute("aria-label", (item.mine ? "发送 " : "接收 ") + name);
+  const resume = document.createElement("button");
+  resume.type = "button";
+  resume.className = "secondary mini";
+  resume.textContent = "续传";
   let ready = false;
   function update() {
+    if (item.percent === undefined) {
+      progress.remove();
+      percent.textContent = "";
+    } else {
+      if (!progress.parentNode) body.append(progress);
+      if (item.percent === null) progress.removeAttribute("value");
+      else progress.value = item.percent;
+      percent.textContent = item.percent === null ? "" : item.percent + "%";
+    }
+    if (item.resume) {
+      resume.onclick = item.resume;
+      if (!resume.parentNode) body.append(resume);
+    } else resume.remove();
     if (!item.preview_id || ready || !action) return;
     ready = true;
     const button = document.createElement("button");

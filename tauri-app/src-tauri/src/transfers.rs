@@ -13,14 +13,17 @@ pub(crate) async fn send_file_from_client(
     app: &AppHandle,
     sent_files: &SentFiles,
     runtime: &GroupRuntime,
-    path: String,
-    target: MessageTarget,
-    sender_nickname: Option<String>,
+    file_id: FileId,
+    file: SentFile,
     update_version: Option<&str>,
 ) -> Result<SendFileResponse, String> {
-    let file_id = FileId::new();
+    let SentFile {
+        path,
+        target,
+        sender_nickname,
+    } = &file;
     let mut reader = FileChunkReader::open(
-        &path,
+        path,
         file_id,
         runtime.group_id(),
         runtime.session().device_id(),
@@ -32,7 +35,7 @@ pub(crate) async fn send_file_from_client(
     .with_sender_nickname(sender_nickname.clone());
     let chunk_count = reader.chunk_count();
     let total_size = reader.total_size();
-    let file_name = Path::new(&path)
+    let file_name = Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
         .map(ToString::to_string);
@@ -56,14 +59,13 @@ pub(crate) async fn send_file_from_client(
             .await
             .map_err(err_string)?;
     }
-    sent_files.lock().await.insert(
-        file_id,
-        SentFile {
-            path: path.clone(),
-            target: target.clone(),
-            sender_nickname: sender_nickname.clone(),
-        },
-    );
+    {
+        let mut sent = sent_files.lock().await;
+        if sent.contains_key(&file_id) {
+            return Err("文件 ID 已被使用".to_string());
+        }
+        sent.insert(file_id, file.clone());
+    }
 
     let emit_progress = |chunk_index, done_chunks, status, error| {
         let _ = app.emit(
@@ -84,7 +86,7 @@ pub(crate) async fn send_file_from_client(
                 path: None,
                 error,
                 from: None,
-                target_device_id: match &target {
+                target_device_id: match target {
                     MessageTarget::Device { device_id } => Some(id(device_id.0)),
                     MessageTarget::Broadcast => None,
                 },
@@ -116,7 +118,7 @@ pub(crate) async fn send_file_from_client(
     }
 
     Ok(SendFileResponse {
-        preview_id: crate::attachments::register(app, Path::new(&path)),
+        preview_id: crate::attachments::register(app, Path::new(path)),
         file_id: id(file_id.0),
         chunk_count,
         total_size,

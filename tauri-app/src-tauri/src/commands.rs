@@ -7,7 +7,7 @@ use crate::{
         parse_optional_ip, parse_or_new_device_id, role_name,
     },
     network::{discovery_bind_addrs, network_interfaces, parse_socket_addr},
-    state::AppState,
+    state::{AppState, SentFile},
     views::{
         ConnectionStatus, MemberView, NeighborView, NetworkInterfaceView, ProbeRelayResponse,
         RelayAnnouncementView, ResumeFileResponse, SavedGroupView, SendFileResponse,
@@ -16,7 +16,7 @@ use crate::{
     },
 };
 use lan_mesh_core::{
-    DeviceId, DeviceRole, FileResumeRequestPayload, GroupId, MessageTarget, Session,
+    DeviceId, DeviceRole, FileId, FileResumeRequestPayload, GroupId, MessageTarget, Session,
     file_resume_request_message,
 };
 use std::{
@@ -321,6 +321,7 @@ pub(crate) async fn send_file(
     app: AppHandle,
     state: State<'_, AppState>,
     group_id: String,
+    file_id: Option<FileId>,
     path: String,
     target_device_id: Option<String>,
     sender_nickname: Option<String>,
@@ -339,9 +340,12 @@ pub(crate) async fn send_file(
         &app,
         &state.sent_files,
         &runtime,
-        path,
-        target,
-        clean_nickname(sender_nickname),
+        file_id.unwrap_or_else(FileId::new),
+        SentFile {
+            path,
+            target,
+            sender_nickname: clean_nickname(sender_nickname),
+        },
         None,
     )
     .await

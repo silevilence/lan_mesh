@@ -1,6 +1,6 @@
 use crate::{
     ids::{err_string, id},
-    state::AppState,
+    state::{AppState, SentFile},
     transfers::send_file_from_client,
     views::{ShareUpdatePackagesResponse, SharedUpdatePackageResponse},
 };
@@ -311,9 +311,12 @@ pub(crate) async fn share_retained_update_package(
             app,
             &state.sent_files,
             &runtime,
-            package.path.to_string_lossy().into_owned(),
-            MessageTarget::Broadcast,
-            None,
+            FileId::new(),
+            SentFile {
+                path: package.path.to_string_lossy().into_owned(),
+                target: MessageTarget::Broadcast,
+                sender_nickname: None,
+            },
             Some(&package.version),
         )
         .await;

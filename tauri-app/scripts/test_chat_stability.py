@@ -33,6 +33,7 @@ window.group = {group_id:"g", device_id:"self", group_name:"项目讨论", role:
 window.members = [{device_id:"peer", online:true, nickname:"同事"}];
 window.saved = [group];
 window.calls = [];
+window.sends = [];
 window.errors = {};
 const handlers = {};
 window.emit = (name, data) => handlers[name]({payload:{group_id:"g", ...data}});
@@ -51,6 +52,7 @@ window.__TAURI__ = {
       case "get_connection_status": return {routes:[]};
       case "list_network_interfaces": return [];
       case "pick_file": throw "读取失败";
+      case "send_file": return new Promise((resolve, reject) => sends.push({args, resolve, reject}));
       case "app_version": return "0.4.1";
       case "check_update": return new Promise(resolve => {
         window.finishUpdateCheck = () => resolve({version:"2.0.0", body:"测试更新"});
@@ -169,6 +171,81 @@ def exercise_recovery(page):
     expect(confirmation).not_to_be_visible()
     page.wait_for_function("calls.some(c => c[0] === 'delete_saved_group' && c[1].groupId === 'g')")
     print("960px: original DM recipient, reconnect draft, per-link transfer recovery, duplicate names and exit consequences")
+
+
+def exercise_file_progress(page):
+    page.click("#session-list .contact")
+    page.evaluate("""() => {
+      window.receive = (chunk_index, status = 'running') => emit('transfer-progress', {
+        file_id:'in', file_name:'笔记.txt', from:'peer', direction:'incoming', neighbor_id:'hop',
+        chunk_index, chunk_count:4, total_size:200000, status,
+        path:status === 'done' ? 'cache/笔记.txt' : null, preview_id:status === 'done' ? 'text' : null,
+      });
+      receive(2); receive(2);
+    }""")
+    cards = page.locator("#messages .attachment-card")
+    expect(cards).to_have_count(1)
+    bar = cards.get_by_role("progressbar", name="接收 笔记.txt")
+    expect(bar).to_be_visible()
+    expect(bar).to_have_attribute("value", "25")
+    expect(page.locator("#messages button")).to_have_count(0)
+    page.evaluate("() => { receive(0); emit('neighbor-offline', {neighbor_id:'hop'}); }")
+    expect(cards).to_contain_text("50%")
+    cards.get_by_role("button", name="续传").click()
+    expect(page.locator("#messages")).to_contain_text("等待分片")
+    assert page.evaluate("calls.find(c => c[0] === 'request_file_resume')[1].missingChunks") == [1, 3]
+    page.evaluate("() => { receive(1); receive(3,'done'); receive(1); }")
+    expect(cards).to_have_count(1)
+    expect(bar).to_have_count(0)
+    expect(cards.get_by_role("button", name="查看文本")).to_be_visible()
+    page.locator("#messages").get_by_role("button", name="另存为").click()
+    expect(page.locator("#messages")).to_contain_text("已另存")
+
+    page.click("[data-panel=members]")
+    page.click("#member-list .contact")
+    page.evaluate("""() => {
+      window.sendChunk = (n, chunk_index) => {
+        const {args, resolve} = sends[n];
+        const payload = {file_id:args.fileId, group_id:args.groupId, target_device_id:args.targetDeviceId,
+          direction:'outgoing', file_name:'同名.txt', chunk_index, chunk_count:4, total_size:200000,
+          status:chunk_index === 3 ? 'done' : 'running'};
+        emit('transfer-progress',payload);
+        if (chunk_index === 3) resolve({file_id:args.fileId, chunk_count:4, total_size:200000, preview_id:'sent'});
+      };
+    }""")
+    for path in ["a/同名.txt", "b/同名.txt"]:
+        page.click("#attach-file")
+        page.fill("#file-path", path)
+        page.click("#send-file button[type=submit]")
+    expect(cards).to_have_count(2)
+    assert page.evaluate("sends.every(s => s.args.fileId && s.args.targetDeviceId === 'peer') && sends[0].args.fileId !== sends[1].args.fileId")
+    page.evaluate("() => { sendChunk(1,0); sendChunk(0,0); sendChunk(1,1); }")
+    expect(cards.first).to_contain_text("25%")
+    expect(cards.last).to_contain_text("50%")
+    page.click("#back-group")
+    page.evaluate("() => { sendChunk(1,2); sendChunk(1,3); }")
+    expect(cards).to_have_count(1)
+    expect(cards).to_contain_text("笔记.txt")
+    page.click("#member-list .contact")
+    expect(cards).to_have_count(2)
+    expect(cards.first.get_by_role("progressbar")).to_have_attribute("value", "25")
+    expect(cards.last.get_by_role("progressbar")).to_have_count(0)
+    expect(cards.last.get_by_role("button", name="查看文本")).to_be_visible()
+    page.evaluate("() => { sends[0].reject('连接失败'); }")
+    expect(cards.first.get_by_role("button", name="续传")).to_be_visible()
+    cards.first.get_by_role("button", name="续传").click()
+    assert page.evaluate("calls.find(c => c[0] === 'resume_file_transfer')[1].missingChunks") == [1, 2, 3]
+    page.evaluate("() => { sendChunk(0,1); sendChunk(0,2); sendChunk(0,3); }")
+    expect(cards.get_by_role("progressbar")).to_have_count(0)
+    expect(page.locator("#messages small")).to_have_text(["已发送", "已发送"])
+    page.evaluate("errors.send_file = '文件不存在'")
+    page.click("#attach-file")
+    page.fill("#file-path", "不存在.txt")
+    page.click("#send-file button[type=submit]")
+    expect(page.locator("#messages small").last).to_have_text("发送失败")
+    expect(cards.last.get_by_role("progressbar")).to_have_count(0)
+    expect(cards.last.get_by_role("button", name="续传")).to_have_count(0)
+    print("Inline file progress, duplicate chunks, resume, completion, concurrent same-name sends and chat switching")
 
 
 def exercise_previews(page):
@@ -358,5 +435,7 @@ if __name__ == "__main__":
         page = browser.new_page()
         page.add_init_script(BRIDGE)
         page.goto(url)
+        exercise_file_progress(page)
+        page.reload()
         exercise_previews(page)
         browser.close()

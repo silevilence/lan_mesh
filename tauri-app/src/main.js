@@ -7,9 +7,13 @@ import { $ } from "./dom.mjs";
 import { setupGroupForms } from "./group-forms.mjs";
 import { confirmAction, showIssue, recordIssue, reportError, setStatus } from "./feedback.mjs";
 import {
+  canResume,
   cleanNickname,
   conversationPresentation,
+  fileMessageState,
+  formatBytes,
   groupExitLabel,
+  missingChunks,
   displayName as formatDisplayName,
   rememberNickname as cacheNickname,
   routeLabel as formatRouteLabel,
@@ -94,7 +98,7 @@ const timeline = createTimeline({ displayName, memberAvatar, saveReceivedFile, i
 const { renderSessionList, renderMembers, renderTransfers, showChat } = createSidebar({
   state, call, displayName, routeLabel, openGroup, openDirect, activateSavedGroup, retrySavedGroup,
   deleteSavedGroup, reviewGroup, openJoinDialog: (relay) => openJoinDialog(relay), showIssue,
-  reportError, saveReceivedFile, retryTransfer, formatBytes, transferredBytes, transferSpeed, markConversationRead,
+  reportError, saveReceivedFile, retryTransfer, markConversationRead,
 });
 const { openCreateDialog, openJoinDialog, loadNetworkInterfaces } = setupGroupForms({ state, call, setSession, renderSessionList, loadSavedGroups });
 const messages = $("messages");
@@ -527,41 +531,18 @@ async function deleteSavedGroup(group) {
   }
 }
 
-function formatBytes(value) {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function missingChunks(item) {
-  if (item.chunks) {
-    return Array.from({ length: item.chunk_count || 0 }, (_, index) => index).filter((index) => !item.chunks.has(index));
-  }
-  const start = Math.min(item.done_chunks || 0, item.chunk_count || 0);
-  return Array.from({ length: (item.chunk_count || 0) - start }, (_, index) => start + index);
-}
-
-function transferredBytes(item) {
-  if (!item.chunk_count) return 0;
-  return Math.min(item.total_size, Math.ceil(item.total_size / item.chunk_count) * (item.done_chunks || 0));
-}
-
-function transferSpeed(item) {
-  const seconds = ((item.updatedAt || Date.now()) - item.firstSeen) / 1000;
-  return seconds > 0 ? transferredBytes(item) / seconds : 0;
-}
-
 function rememberTransfer(payload) {
   const now = Date.now();
   rememberNickname(payload.from, nicknameOf(payload));
   const chat = conversationsFor(payload.group_id);
   const old = chat.transfers.get(payload.file_id) || { firstSeen: now };
+  if (old.status === "done") return;
   const chunks = old.chunks || new Set();
   if (payload.status !== "failed") chunks.add(payload.chunk_index);
   if (payload.status === "failed" && payload.error?.startsWith("hash mismatch:")) chunks.clear();
   if (payload.status === "failed" && (old.status !== "failed" || old.error !== payload.error)) {
     old.failedAt = now;
-    recordIssue("文件传输失败 · " + (payload.file_name || payload.file_id), payload.error, {
+    old.issue = recordIssue("文件传输失败 · " + (payload.file_name || payload.file_id), payload.error, {
       key: "file:" + payload.group_id + ":" + payload.file_id, at: now,
       context: "群组：" + payload.group_id + "\n文件：" + payload.file_id,
     });
@@ -578,40 +559,33 @@ function rememberTransfer(payload) {
     status,
   });
   chat.transfers.set(payload.file_id, old);
-  if (payload.direction === "incoming" && status === "done" && payload.path && !old.message) {
-    old.message = addReceivedFile(payload);
-  }
+  if (!old.message && payload.direction === "incoming") addReceivedFile(chat, old);
+  else updateFileMessage(old);
   if (payload.group_id === state.session?.group_id) renderTransfers();
 }
 
-function addReceivedFile(payload) {
-  const chat = conversationsFor(payload.group_id);
-  const current = payload.group_id === state.session?.group_id;
-  const fileName = payload.file_name || payload.path;
-  const item = {
-    from: payload.from,
-    mine: false,
-    status: "已接收 · 如需保留，请在退出前另存（缓存最多保留 7 天）",
-    content: fileName,
-    preview_id: payload.preview_id,
-    total_size: payload.total_size,
-    kind: "file",
-    group_id: payload.group_id,
-    file_id: payload.file_id,
-    file_name: fileName,
-    path: payload.path,
-    at: Date.now(),
-  };
-  if (payload.target_device_id) {
-    const peer = payload.from === state.session?.device_id ? payload.target_device_id : payload.from;
-    if (!chat.directMessages.has(peer)) chat.directMessages.set(peer, []);
-    pushMessage(chat.directMessages.get(peer), item, current);
-    if (!item.mine) markUnread(chat, peer, item);
-    return item;
-  }
-  pushMessage(chat.groupMessages, item, current);
-  if (!item.mine) markUnread(chat, "group", item);
-  return item;
+function updateFileMessage(transfer) {
+  const item = transfer.message;
+  if (!item) return;
+  const next = fileMessageState(transfer);
+  // Avoid measuring the chat layout for every 64 KiB chunk.
+  if (transfer.status === "running" && item.status === next.status && item.percent === next.percent) return;
+  Object.assign(item, next, {
+    issue: transfer.status === "failed" ? transfer.issue : null,
+    resume: canResume(transfer) ? () => retryTransfer(transfer) : null,
+  });
+  timeline.update(item);
+}
+
+function addReceivedFile(chat, transfer) {
+  const { group_id, file_id, file_name, from, target_device_id } = transfer;
+  const item = { from, mine: false, kind: "file", group_id, file_id, file_name, content: file_name || file_id };
+  transfer.message = item;
+  updateFileMessage(transfer);
+  const peer = target_device_id ? from : null;
+  if (peer && !chat.directMessages.has(peer)) chat.directMessages.set(peer, []);
+  pushMessage(peer ? chat.directMessages.get(peer) : chat.groupMessages, item, group_id === state.session?.group_id);
+  markUnread(chat, peer || "group", item);
 }
 
 async function saveReceivedFile(item) {
@@ -620,10 +594,7 @@ async function saveReceivedFile(item) {
     const transfer = !item.mine && state.conversations.get(item.group_id)?.transfers.get(item.file_id);
     if (transfer) {
       transfer.exported = true;
-      if (transfer.message) {
-        transfer.message.status = "已另存";
-        timeline.update(transfer.message);
-      }
+      updateFileMessage(transfer);
     }
     if (item.group_id === state.session?.group_id) renderTransfers();
     setStatus(`已另存为：${saved}`, $("attachment-preview"));
@@ -638,26 +609,40 @@ function markInterruptedTransfers(groupId, neighborId) {
   const group = state.savedGroups.find((g) => g.group_id === groupId) || (state.session?.group_id === groupId && state.session);
   for (const item of chat.transfers.values()) {
     if (item.status === "failed" || item.status === "done") continue;
-    if (group?.role === "leaf" || (neighborId && item.neighbor_id === neighborId)) item.status = "interrupted";
+    if (group?.role === "leaf" || (neighborId && item.neighbor_id === neighborId)) {
+      item.status = "interrupted";
+      updateFileMessage(item);
+    }
   }
   if (groupId === state.session?.group_id) renderTransfers();
 }
 
 async function retryTransfer(item) {
+  if (!canResume(item)) return;
   const missing = missingChunks(item);
   if (!missing.length) return;
   item.status = "requesting";
   item.error = "";
+  updateFileMessage(item);
   renderTransfers();
-  const groupId = item.group_id || state.session?.group_id;
-  if (!groupId) throw new Error("没有可用于续传的群组");
-  if (item.direction === "outgoing") {
-    await call("resume_file_transfer", { groupId, fileId: item.file_id, missingChunks: missing });
-  } else {
-    await call("request_file_resume", { groupId, fileId: item.file_id, missingChunks: missing, targetDeviceId: item.from || null });
-    if (item.status === "requesting") item.status = "waiting";
-    if (state.session?.group_id === groupId) renderTransfers();
+  const { group_id: groupId, file_id: fileId } = item;
+  try {
+    if (item.direction === "outgoing") {
+      await call("resume_file_transfer", { groupId, fileId, missingChunks: missing });
+    } else {
+      await call("request_file_resume", { groupId, fileId, missingChunks: missing, targetDeviceId: item.from || null });
+      if (item.status === "requesting") item.status = "waiting";
+    }
+  } catch (err) {
+    if (item.status === "done") return;
+    item.status = "failed";
+    item.error = String(err);
+    item.failedAt = Date.now();
+    item.issue = reportError("文件续传失败", item.error, undefined, { key: "file:" + groupId + ":" + fileId, at: item.failedAt,
+      context: "群组：" + groupId + "\n文件：" + item.file_name + " (" + fileId + ")" });
   }
+  updateFileMessage(item);
+  if (state.session?.group_id === groupId) renderTransfers();
 }
 
 async function openNotificationTarget(data = {}) {
@@ -810,22 +795,36 @@ async function sendOneFile(path) {
   }
   if (state.session.status === "unreachable") { setStatus("连接中断，重连后可发送文件。"); return; }
   const selection = state.selected;
-  const item = { mine: true, from: state.session?.device_id, content: path.split(/[\\/]/).at(-1), status: "发送中", kind: "file" };
+  // Progress can arrive before send_file returns, even for concurrent files with the same name.
+  const file_id = crypto.randomUUID();
+  const group_id = state.session.group_id;
+  const file_name = path.split(/[\\/]/).at(-1);
+  const item = { mine: true, from: state.session.device_id, content: file_name, kind: "file", group_id, file_id, file_name };
+  const transfer = { group_id, file_id, file_name, direction: "outgoing", status: "preparing", firstSeen: Date.now(),
+    target_device_id: selection.type === "direct" ? selection.id : null, message: item };
+  state.transfers.set(file_id, transfer);
+  updateFileMessage(transfer);
   pushMessage(activeMessages(), item);
+  renderTransfers();
   try {
     const sent = await call("send_file", {
-      groupId: state.session.group_id,
+      groupId: group_id,
+      fileId: file_id,
       path,
-      targetDeviceId: state.selected.type === "direct" ? state.selected.id : null,
+      targetDeviceId: transfer.target_device_id,
       senderNickname: senderNickname(),
     });
-    Object.assign(item, sent, { path, file_name: item.content, status: "已发送" });
+    Object.assign(transfer, sent, { status: "done", done_chunks: sent.chunk_count, path });
     if (state.selected === selection && $("file-path").value === path) $("file-path").value = "";
   } catch (err) {
-    item.status = "发送失败";
-    item.issue = reportError("文件发送失败", err);
+    transfer.status = "failed";
+    transfer.error = String(err);
+    transfer.failedAt ??= Date.now();
+    transfer.issue = reportError("文件发送失败", transfer.error, undefined,
+      { key: "file:" + group_id + ":" + file_id, at: transfer.failedAt });
   }
-  timeline.update(item);
+  updateFileMessage(transfer);
+  if (group_id === state.session?.group_id) renderTransfers();
 }
 
 async function sendFiles(paths) {

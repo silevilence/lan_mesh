@@ -56,6 +56,61 @@ export function groupExitLabel(group) {
   return "从本机移除群组";
 }
 
+export function formatBytes(value) {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export function missingChunks(item) {
+  const indices = Array.from({ length: item.chunk_count || 0 }, (_, index) => index);
+  return item.chunks ? indices.filter(index => !item.chunks.has(index)) : indices.slice(item.done_chunks || 0);
+}
+
+export function transferredBytes(item) {
+  if (!item.chunk_count) return 0;
+  return Math.min(item.total_size, Math.ceil(item.total_size / item.chunk_count) * (item.done_chunks || 0));
+}
+
+export function transferSpeed(item) {
+  const seconds = ((item.updatedAt || Date.now()) - item.firstSeen) / 1000;
+  return seconds > 0 ? transferredBytes(item) / seconds : 0;
+}
+
+export function canResume(item) {
+  return ["failed", "interrupted", "waiting"].includes(item.status) && item.done_chunks < item.chunk_count;
+}
+
+export function transferStatus(item) {
+  switch (item.status) {
+    case "preparing": return "准备发送";
+    case "failed":
+      if (item.direction === "outgoing" && !item.chunk_count) return "发送失败";
+      return item.error?.startsWith("hash mismatch:") ? "校验失败" : "传输中断";
+    case "interrupted": return "上次传输的连接已断开";
+    case "requesting": return "正在请求续传";
+    case "waiting": return "已请求续传，等待分片";
+    case "done": return item.exported ? "已另存" : "已完成";
+    default: return "";
+  }
+}
+
+export function fileMessageState(item) {
+  const sending = item.direction === "outgoing";
+  if (item.status === "done") {
+    const received = item.exported ? "已另存" : "已接收 · 如需保留，请在退出前另存（缓存最多保留 7 天）";
+    return {
+      status: sending ? "已发送" : received, percent: undefined,
+      path: item.path, preview_id: item.preview_id, total_size: item.total_size,
+    };
+  }
+  const status = transferStatus(item) || (sending ? "发送中" : "接收中");
+  // No total yet. Show an indeterminate bar only while preparing the file.
+  if (!item.chunk_count) return { status, percent: item.status === "preparing" ? null : undefined };
+  const percent = Math.min(99, Math.floor(100 * item.done_chunks / item.chunk_count));
+  return { status, percent };
+}
+
 export function conversationPresentation(session, selected, nameOf) {
   const isGroup = selected.type === "group";
   return {
